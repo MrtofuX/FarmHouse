@@ -1,0 +1,32 @@
+{
+  "supplier": "永利海味批發（示範）",
+  "invoiceNo": "INV-20261119-08",
+  "date": "2026-11-19",
+  "lines": [
+    {
+      "rawName": "南非吉品乾鮑 20頭",
+      "skuId": "abalone-sa-20",
+      "qty": 3.0,
+      "unit": "斤",
+      "unitPrice": 6800,
+      "confidence": 0.96
+    },
+    {
+      "rawName": "巴西頂級鱈魚膠",
+      "skuId": "maw-brazil-cod",
+      "qty": 2.5,
+      "unit": "斤",
+      "unitPrice": 3920,
+      "confidence": 0.71
+    },
+    {
+      "rawName": "日本宗谷元貝 M級（手寫補單）",
+      "skuId": null,
+      "qty": 1.5,
+      "unit": "斤",
+      "unitPrice": 1480,
+      "confidence": 0.64
+    }
+  ],
+  "total": 32420
+}

@@ -1,0 +1,41 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: "Plus Jakarta Sans", "PingFang HK", "Noto Sans HK", "Microsoft JhengHei", sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --color-brand: #253b33;
+  --color-brand-hover: #1b2c26;
+  --color-gold: #ab8c5c;
+  --color-canvas: #f8f6f0;
+}
+
+@layer base {
+  html,
+  body {
+    background-color: #f8f6f0;
+    color: #1c1917;
+    font-family: var(--font-sans);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* Ensure native form inputs are >= 16px on mobile to prevent iOS Safari zoom */
+  input,
+  select,
+  textarea {
+    font-size: 16px;
+  }
+
+  /* Focus ring for keyboard accessibility */
+  :focus-visible {
+    outline: 2px solid #253b33;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}

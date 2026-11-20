@@ -1,0 +1,6 @@
+{
+  "name": "農圃飯店智能庫存管理系統",
+  "description": "農圃飯店 FARM HOUSE RESTAURANT 鮑參翅肚智能庫存管理系統：支援影相入貨 OCR、手動入貨、浸發出成率追蹤、實時盤點差異分析及廣東話 AI 庫存助手。",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
