@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ArrowUpDown, Check } from "lucide-react";
 import {
   formatSignedHKD,
@@ -27,6 +27,12 @@ export function StockCountPage() {
 
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>("全部");
   const [sortDir, setSortDir] = useState<SortDir>("none");
+  const [isSubmitting, setIsSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const lastCountSigRef = useRef<string>(
+    `${latestCount?.id ?? "none"}:${latestCount?.items.length ?? 0}`
+  );
 
   // Local editable map of skuId -> string value for smooth numeric typing
   const [drafts, setDrafts] = useState<Record<string, string>>(() => {
@@ -39,13 +45,17 @@ export function StockCountPage() {
     return map;
   });
 
-  // Sync any newly created SKUs (e.g. from Manual Intake) or demo reset into drafts
+  // Sync newly created SKUs, new submitted counts from other devices, or demo resets into drafts
   useEffect(() => {
     const latestMap = new Map(latestCount?.items.map((i) => [i.skuId, i.actualQty]) ?? []);
+    const nextSig = `${latestCount?.id ?? "none"}:${latestCount?.items.length ?? 0}`;
+    const countChanged = nextSig !== lastCountSigRef.current;
+    lastCountSigRef.current = nextSig;
+
     setDrafts((prev) => {
       const next: Record<string, string> = {};
       for (const sku of skus) {
-        if (prev[sku.id] !== undefined) {
+        if (!countChanged && prev[sku.id] !== undefined) {
           next[sku.id] = prev[sku.id];
         } else {
           const val = latestMap.has(sku.id) ? latestMap.get(sku.id)! : sku.theoreticalQty;
@@ -93,15 +103,24 @@ export function StockCountPage() {
     setSortDir((prev) => (prev === "none" ? "asc" : prev === "asc" ? "desc" : "none"));
   };
 
-  const handleSubmit = () => {
-    const items = skus.map((sku) => {
-      const raw = drafts[sku.id];
-      const parsed = raw !== undefined && raw !== "" ? Number(raw) : sku.theoreticalQty;
-      const actualQty = Number.isFinite(parsed) && parsed >= 0 ? parsed : sku.theoreticalQty;
-      return { skuId: sku.id, actualQty };
-    });
-    submitStockCount(items);
-    showToast(`已提交盤點紀錄，差異合計 ${formatSignedHKD(totalAllVariance)}`);
+  const handleSubmit = async () => {
+    if (isSubmitting) return;
+    setSubmitError(null);
+    setIsSubmitting(true);
+    try {
+      const items = skus.map((sku) => {
+        const raw = drafts[sku.id];
+        const parsed = raw !== undefined && raw !== "" ? Number(raw) : sku.theoreticalQty;
+        const actualQty = Number.isFinite(parsed) && parsed >= 0 ? parsed : sku.theoreticalQty;
+        return { skuId: sku.id, actualQty };
+      });
+      await submitStockCount(items);
+      showToast(`已提交盤點紀錄，差異合計 ${formatSignedHKD(totalAllVariance)}`);
+    } catch (err) {
+      setSubmitError(err instanceof Error ? err.message : "提交盤點失敗，請稍後再試");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const varianceTextClass = (val: number) =>
@@ -183,8 +202,9 @@ export function StockCountPage() {
                       aria-label={`${sku.name} 實盤數量`}
                       type="number"
                       inputMode="decimal"
-                      step="0.1"
+                      step="any"
                       min="0"
+                      placeholder={sku.theoreticalQty.toFixed(1)}
                       value={drafts[sku.id] ?? ""}
                       onChange={(e) =>
                         setDrafts((prev) => ({ ...prev, [sku.id]: e.target.value }))
@@ -249,8 +269,9 @@ export function StockCountPage() {
                     id={`mob-count-${sku.id}`}
                     type="number"
                     inputMode="decimal"
-                    step="0.1"
+                    step="any"
                     min="0"
+                    placeholder={sku.theoreticalQty.toFixed(1)}
                     value={drafts[sku.id] ?? ""}
                     onChange={(e) =>
                       setDrafts((prev) => ({ ...prev, [sku.id]: e.target.value }))
@@ -263,6 +284,15 @@ export function StockCountPage() {
           ))
         )}
       </section>
+
+      {submitError && (
+        <div
+          role="alert"
+          className="bg-red-50 border border-red-200 rounded-sm px-4 py-3 text-sm text-red-800"
+        >
+          {submitError}
+        </div>
+      )}
 
       {/* Variance Summary & Submit Footer */}
       <section className="bg-white border border-stone-200 rounded-sm p-4 md:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
@@ -279,11 +309,12 @@ export function StockCountPage() {
 
         <button
           type="button"
-          onClick={handleSubmit}
-          className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] text-white rounded-sm transition-colors"
+          disabled={isSubmitting}
+          onClick={() => void handleSubmit()}
+          className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] disabled:bg-stone-300 disabled:text-stone-500 text-white rounded-sm transition-colors"
         >
           <Check className="w-4 h-4" aria-hidden="true" />
-          <span>提交盤點</span>
+          <span>{isSubmitting ? "提交中…" : "提交盤點"}</span>
         </button>
       </section>
     </div>

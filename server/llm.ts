@@ -1,10 +1,15 @@
 import fs from "node:fs";
 import path from "node:path";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
-import { ocrResponseSchema } from "../src/lib/schemas.ts";
-import type { OcrResponse } from "../src/lib/schemas.ts";
-
-const DEFAULT_MODEL = "gemini-4-hydrogen";
+import type {
+  InventoryState,
+  OcrReviewPayload,
+  Sku,
+} from "../src/lib/schemas";
+import { getServerConfig, isLlmConfigured } from "./config";
+import { renderChatSystemPrompt } from "./context-builder";
+import { mapOcrRawToReview } from "./ocr-mapper";
+import { todayIsoHK } from "./repository";
 
 export class LlmNotConfiguredError extends Error {
   constructor(message: string) {
@@ -21,13 +26,12 @@ export class OcrValidationError extends Error {
 }
 
 function createGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey || apiKey === "MY_GEMINI_API_KEY") {
+  if (!isLlmConfigured()) {
     throw new LlmNotConfiguredError("Server GEMINI_API_KEY is not configured.");
   }
 
   return new GoogleGenAI({
-    apiKey,
+    apiKey: getServerConfig().geminiApiKey,
     httpOptions: {
       headers: {
         "User-Agent": "aistudio-build",
@@ -41,23 +45,125 @@ function readPromptFile(relativePath: string): string {
   return fs.readFileSync(fullPath, "utf-8");
 }
 
+const OCR_GEMINI_RESPONSE_SCHEMA = {
+  type: Type.OBJECT,
+  properties: {
+    is_invoice: {
+      type: Type.BOOLEAN,
+      description: "相片是否為送貨單或發票",
+    },
+    supplier: {
+      type: Type.OBJECT,
+      properties: {
+        value: { type: Type.STRING, nullable: true },
+        confidence: { type: Type.NUMBER },
+      },
+      required: ["value", "confidence"],
+    },
+    invoice_no: {
+      type: Type.OBJECT,
+      properties: {
+        value: { type: Type.STRING, nullable: true },
+        confidence: { type: Type.NUMBER },
+      },
+      required: ["value", "confidence"],
+    },
+    date: {
+      type: Type.OBJECT,
+      properties: {
+        value: { type: Type.STRING, nullable: true },
+        confidence: { type: Type.NUMBER },
+      },
+      required: ["value", "confidence"],
+    },
+    items: {
+      type: Type.ARRAY,
+      items: {
+        type: Type.OBJECT,
+        properties: {
+          line: { type: Type.INTEGER },
+          name_raw: { type: Type.STRING },
+          name_normalized: { type: Type.STRING },
+          category: { type: Type.STRING },
+          spec: { type: Type.STRING, nullable: true },
+          qty: { type: Type.NUMBER, nullable: true },
+          unit: { type: Type.STRING, nullable: true },
+          unit_price: { type: Type.NUMBER, nullable: true },
+          subtotal: { type: Type.NUMBER, nullable: true },
+          confidence: {
+            type: Type.OBJECT,
+            properties: {
+              name: { type: Type.NUMBER },
+              qty: { type: Type.NUMBER },
+              unit_price: { type: Type.NUMBER },
+              subtotal: { type: Type.NUMBER },
+            },
+            required: ["name", "qty", "unit_price", "subtotal"],
+          },
+        },
+        required: [
+          "line",
+          "name_raw",
+          "name_normalized",
+          "category",
+          "spec",
+          "qty",
+          "unit",
+          "unit_price",
+          "subtotal",
+          "confidence",
+        ],
+      },
+    },
+    total: {
+      type: Type.OBJECT,
+      properties: {
+        value: { type: Type.NUMBER, nullable: true },
+        confidence: { type: Type.NUMBER },
+      },
+      required: ["value", "confidence"],
+    },
+    checks: {
+      type: Type.OBJECT,
+      properties: {
+        line_math_ok: { type: Type.BOOLEAN },
+        sum_matches_total: { type: Type.BOOLEAN },
+      },
+      required: ["line_math_ok", "sum_matches_total"],
+    },
+    warnings: {
+      type: Type.ARRAY,
+      items: { type: Type.STRING },
+    },
+  },
+  required: [
+    "is_invoice",
+    "supplier",
+    "invoice_no",
+    "date",
+    "items",
+    "total",
+    "checks",
+    "warnings",
+  ],
+};
+
+/**
+ * Runs Gemini Vision OCR using the updated prompts/ocr.md contract,
+ * validates raw output via Zod, and applies server-side unit conversion,
+ * SKU matching, math checks, and price spike flagging.
+ */
 export async function runInvoiceOcr(params: {
   imageBuffer: Buffer;
   mimeType: string;
-  skuCatalog: { id: string; name: string; category?: string; unit?: string }[];
-}): Promise<OcrResponse> {
+  skus: Sku[];
+}): Promise<OcrReviewPayload> {
   const ai = createGeminiClient();
-  const model = process.env.LLM_MODEL_VISION?.trim() || DEFAULT_MODEL;
+  const { llmModelVision } = getServerConfig();
   const systemPrompt = readPromptFile("prompts/ocr.md");
 
-  const catalogText = params.skuCatalog
-    .map((sku) => `- id: "${sku.id}", 名稱: "${sku.name}", 單位: "${sku.unit ?? "斤"}"`)
-    .join("\n");
-
-  const userPrompt = `請讀取以下送貨單相片，並將每一行對應到最合適的系統品項 id（不確定請填 null）。\n\n現有系統品項清單：\n${catalogText}`;
-
   const response = await ai.models.generateContent({
-    model,
+    model: llmModelVision,
     contents: {
       parts: [
         {
@@ -66,100 +172,55 @@ export async function runInvoiceOcr(params: {
             data: params.imageBuffer.toString("base64"),
           },
         },
-        { text: userPrompt },
+        {
+          text: "請根據系統規則讀取這張相片，並只輸出符合 schema 的 JSON object。",
+        },
       ],
     },
     config: {
       systemInstruction: systemPrompt,
       thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
       responseMimeType: "application/json",
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          supplier: { type: Type.STRING, description: "供應商名稱" },
-          invoiceNo: { type: Type.STRING, nullable: true, description: "送貨單號或發票編號" },
-          date: { type: Type.STRING, nullable: true, description: "單據日期 YYYY-MM-DD" },
-          lines: {
-            type: Type.ARRAY,
-            items: {
-              type: Type.OBJECT,
-              properties: {
-                rawName: { type: Type.STRING, description: "單據上的原本品名" },
-                skuId: {
-                  type: Type.STRING,
-                  nullable: true,
-                  description: "最匹配的系統品項 id，不肯定則為 null",
-                },
-                qty: { type: Type.NUMBER, description: "入貨數量" },
-                unit: { type: Type.STRING, description: "單位（如 斤、兩、隻、克）" },
-                unitPrice: { type: Type.NUMBER, description: "港幣單價" },
-                confidence: { type: Type.NUMBER, description: "識別信心度 0 到 1" },
-              },
-              required: ["rawName", "skuId", "qty", "unit", "unitPrice", "confidence"],
-            },
-          },
-          total: { type: Type.NUMBER, description: "整張單據合計金額（HKD）" },
-        },
-        required: ["supplier", "lines", "total"],
-      },
+      responseSchema: OCR_GEMINI_RESPONSE_SCHEMA,
     },
   });
 
   const rawText = (response.text ?? "").trim();
   if (!rawText) {
-    throw new OcrValidationError("Model returned empty response.");
+    throw new OcrValidationError("AI 未能回傳送貨單識別結果");
   }
 
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(rawText);
   } catch {
-    throw new OcrValidationError("Model output was not valid JSON.");
+    throw new OcrValidationError("AI 回傳格式並非有效 JSON");
   }
 
-  const validated = ocrResponseSchema.safeParse(parsedJson);
-  if (!validated.success) {
-    throw new OcrValidationError(`OCR schema mismatch: ${validated.error.message}`);
+  const mapped = mapOcrRawToReview(parsedJson, params.skus);
+  if (!mapped.ok) {
+    throw new OcrValidationError(`OCR schema validation failed: ${mapped.error}`);
   }
 
-  const validSkuIds = new Set(params.skuCatalog.map((s) => s.id));
-  const sanitizedLines = validated.data.lines.map((line) => ({
-    ...line,
-    skuId: line.skuId && validSkuIds.has(line.skuId) ? line.skuId : null,
-  }));
-
-  return {
-    ...validated.data,
-    lines: sanitizedLines,
-  };
+  return mapped.data;
 }
 
+/**
+ * Streams inventory Q&A responses using the updated prompts/chat.md template,
+ * injecting Hong Kong today's date ({{TODAY}}) and authoritative server state ({{CONTEXT}}).
+ */
 export async function* streamInventoryChat(params: {
   messages: { role: "user" | "assistant"; content: string }[];
-  context: {
-    skus: unknown[];
-    soaks: unknown[];
-    counts: unknown[];
-    monthlyUsage?: unknown[];
-  };
+  state: InventoryState;
 }): AsyncGenerator<string> {
   const ai = createGeminiClient();
-  const model = process.env.LLM_MODEL_CHAT?.trim() || DEFAULT_MODEL;
-  const basePrompt = readPromptFile("prompts/chat.md");
-
-  const contextBlock = JSON.stringify(
-    {
-      note: "以下均為農圃飯店示範庫存數據（假設值），單位以 HKD 及各項品項原定單位為準。",
-      skus: params.context.skus,
-      soaks: params.context.soaks,
-      latestCount: params.context.counts[0] ?? null,
-      monthlyUsage: params.context.monthlyUsage ?? [],
-    },
-    null,
-    2
+  const { llmModelChat } = getServerConfig();
+  const template = readPromptFile("prompts/chat.md");
+  const systemInstruction = renderChatSystemPrompt(
+    template,
+    todayIsoHK(),
+    params.state
   );
-
-  const systemInstruction = `${basePrompt}\n\n=== 當前系統數據（Context） ===\n${contextBlock}`;
 
   const contents = params.messages.map((msg) => ({
     role: msg.role === "assistant" ? "model" : "user",
@@ -167,7 +228,7 @@ export async function* streamInventoryChat(params: {
   }));
 
   const stream = await ai.models.generateContentStream({
-    model,
+    model: llmModelChat,
     contents,
     config: {
       systemInstruction,

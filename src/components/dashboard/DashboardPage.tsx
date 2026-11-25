@@ -21,6 +21,7 @@ import {
   totalVarianceValue,
   yieldRate,
 } from "../../lib/calc";
+import { formatTodayDateHK } from "../../lib/date";
 import type { AppRoute } from "../../lib/router";
 import { useInventoryStore } from "../../lib/store";
 import { PageHeader } from "../ui/PageHeader";
@@ -28,11 +29,6 @@ import { SectionLabel } from "../ui/SectionLabel";
 
 interface DashboardPageProps {
   onNavigate: (route: AppRoute) => void;
-}
-
-function formatTodayDateHK(): string {
-  const now = new Date();
-  return `${now.getFullYear()}年${now.getMonth() + 1}月${now.getDate()}日`;
 }
 
 export function DashboardPage({ onNavigate }: DashboardPageProps) {

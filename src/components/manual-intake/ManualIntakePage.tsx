@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Check, Plus, Trash2 } from "lucide-react";
 import {
   formatHKD,
@@ -8,7 +8,7 @@ import {
   priceChange,
   round2,
 } from "../../lib/calc";
-import { inventoryRepository } from "../../lib/data/repository";
+import { offsetDateIsoHK } from "../../lib/date";
 import { CATEGORIES, newSkuInputSchema, UNITS } from "../../lib/schemas";
 import type { Category, IntakeLine, Unit } from "../../lib/schemas";
 import { useInventoryStore } from "../../lib/store";
@@ -20,15 +20,6 @@ const QUICK_QTYS = [0.5, 1.0, 2.0, 3.0, 5.0] as const;
 
 type DatePreset = "today" | "yesterday" | "dayBefore" | "custom";
 
-function offsetDateIso(daysAgo: number): string {
-  const d = new Date();
-  d.setDate(d.getDate() - daysAgo);
-  const y = d.getFullYear();
-  const m = String(d.getMonth() + 1).padStart(2, "0");
-  const day = String(d.getDate()).padStart(2, "0");
-  return `${y}-${m}-${day}`;
-}
-
 interface StagedLine extends IntakeLine {
   localId: string;
   category: Category;
@@ -36,15 +27,14 @@ interface StagedLine extends IntakeLine {
 
 export function ManualIntakePage() {
   const skus = useInventoryStore((s) => s.skus);
+  const suppliers = useInventoryStore((s) => s.suppliers);
   const addIntake = useInventoryStore((s) => s.addIntake);
   const createSku = useInventoryStore((s) => s.createSku);
   const showToast = useInventoryStore((s) => s.showToast);
 
-  const suppliers = useMemo(() => inventoryRepository.getSuppliers(), []);
-
   // Section 1: Date & Supplier
   const [datePreset, setDatePreset] = useState<DatePreset>("today");
-  const [customDate, setCustomDate] = useState(offsetDateIso(0));
+  const [customDate, setCustomDate] = useState(() => offsetDateIsoHK(0));
   const [supplier, setSupplier] = useState(suppliers[0] ?? "店內廚房內部調撥");
   const [customSupplier, setCustomSupplier] = useState("");
 
@@ -74,6 +64,29 @@ export function ManualIntakePage() {
   // Batch staging queue
   const [stagedLines, setStagedLines] = useState<StagedLine[]>([]);
   const [formError, setFormError] = useState<string | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  // Reconcile selectedSkuId if server sync or demo reset removes a previously created SKU
+  useEffect(() => {
+    if (selectedSkuId === NEW_SKU_VALUE) return;
+    const stillExists = categorySkus.some((s) => s.id === selectedSkuId);
+    if (!stillExists) {
+      if (categorySkus.length > 0) {
+        setSelectedSkuId(categorySkus[0].id);
+        setPriceStr(String(categorySkus[0].unitPrice));
+      } else {
+        setSelectedSkuId(NEW_SKU_VALUE);
+        setPriceStr("");
+      }
+    }
+  }, [categorySkus, selectedSkuId]);
+
+  // Reconcile supplier dropdown if suppliers list updates from server
+  useEffect(() => {
+    if (supplier !== "__CUSTOM__" && suppliers.length > 0 && !suppliers.includes(supplier)) {
+      setSupplier(suppliers[0]);
+    }
+  }, [suppliers, supplier]);
 
   const isCreatingNew = selectedSkuId === NEW_SKU_VALUE;
   const activeSku = isCreatingNew
@@ -82,11 +95,11 @@ export function ManualIntakePage() {
 
   const resolvedDate =
     datePreset === "today"
-      ? offsetDateIso(0)
+      ? offsetDateIsoHK(0)
       : datePreset === "yesterday"
-      ? offsetDateIso(1)
+      ? offsetDateIsoHK(1)
       : datePreset === "dayBefore"
-      ? offsetDateIso(2)
+      ? offsetDateIsoHK(2)
       : customDate;
 
   const resolvedSupplier =
@@ -134,7 +147,7 @@ export function ManualIntakePage() {
       ? priceChange(priceNum, activeSku.unitPrice)
       : 0;
 
-  const buildCurrentEntry = (): StagedLine | null => {
+  const buildCurrentEntry = async (): Promise<StagedLine | null> => {
     setFormError(null);
 
     if (!Number.isFinite(qtyNum) || qtyNum <= 0) {
@@ -159,7 +172,7 @@ export function ManualIntakePage() {
         return null;
       }
 
-      const created = createSku({
+      const created = await createSku({
         ...parsed.data,
         unitPrice: Math.round(priceNum),
         initialQty: 0,
@@ -197,32 +210,51 @@ export function ManualIntakePage() {
     };
   };
 
-  const handleAddToQueue = () => {
-    const entry = buildCurrentEntry();
-    if (!entry) return;
-    setStagedLines((prev) => [...prev, entry]);
-    showToast(`已加入待入貨清單：${entry.rawName}（${entry.qty} ${entry.unit}）`);
+  const handleAddToQueue = async () => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    try {
+      const entry = await buildCurrentEntry();
+      if (!entry) return;
+      setStagedLines((prev) => [...prev, entry]);
+      showToast(`已加入待入貨清單：${entry.rawName}（${entry.qty} ${entry.unit}）`);
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "建立品項失敗，請稍後再試");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
-  const handleConfirmDirectOrBatch = () => {
-    let linesToCommit = [...stagedLines];
+  const handleConfirmDirectOrBatch = async () => {
+    if (isSubmitting) return;
+    setIsSubmitting(true);
+    setFormError(null);
+    try {
+      let linesToCommit = [...stagedLines];
 
-    if (linesToCommit.length === 0) {
-      const single = buildCurrentEntry();
-      if (!single) return;
-      linesToCommit = [single];
+      if (linesToCommit.length === 0) {
+        const single = await buildCurrentEntry();
+        if (!single) return;
+        linesToCommit = [single];
+      }
+
+      const saved = await addIntake({
+        supplier: resolvedSupplier,
+        date: resolvedDate,
+        source: "manual",
+        lines: linesToCommit.map(({ localId: _id, category: _cat, ...rest }) => rest),
+      });
+
+      setStagedLines([]);
+      setQtyStr("1.0");
+      showToast(
+        `手動入貨成功：${saved.lines.length} 個品項，共 ${formatHKD(saved.total)}`
+      );
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "入貨寫入失敗，請稍後再試");
+    } finally {
+      setIsSubmitting(false);
     }
-
-    const saved = addIntake({
-      supplier: resolvedSupplier,
-      date: resolvedDate,
-      source: "manual",
-      lines: linesToCommit.map(({ localId: _id, category: _cat, ...rest }) => rest),
-    });
-
-    setStagedLines([]);
-    setQtyStr("1.0");
-    showToast(`手動入貨成功：${saved.lines.length} 個品項，共 ${formatHKD(saved.total)}`);
   };
 
   const stagedTotal = Math.round(
@@ -260,9 +292,9 @@ export function ManualIntakePage() {
                 onChange={(e) => setDatePreset(e.target.value as DatePreset)}
                 className="w-full px-3 py-2.5 bg-white border border-stone-300 rounded-sm text-stone-900"
               >
-                <option value="today">今日（{offsetDateIso(0)}）</option>
-                <option value="yesterday">昨日（{offsetDateIso(1)}）</option>
-                <option value="dayBefore">前日（{offsetDateIso(2)}）</option>
+                <option value="today">今日（{offsetDateIsoHK(0)}）</option>
+                <option value="yesterday">昨日（{offsetDateIsoHK(1)}）</option>
+                <option value="dayBefore">前日（{offsetDateIsoHK(2)}）</option>
                 <option value="custom">自訂日期…</option>
               </select>
               {datePreset === "custom" && (
@@ -393,7 +425,7 @@ export function ManualIntakePage() {
                     id="new-sku-min"
                     type="number"
                     inputMode="decimal"
-                    step="0.5"
+                    step="any"
                     min="0"
                     value={newMinQty}
                     onChange={(e) => setNewMinQty(e.target.value)}
@@ -408,8 +440,8 @@ export function ManualIntakePage() {
                     id="new-sku-yield"
                     type="number"
                     inputMode="decimal"
-                    step="0.1"
-                    min="0.5"
+                    step="any"
+                    min="0.1"
                     value={newYieldStd}
                     onChange={(e) => setNewYieldStd(e.target.value)}
                     className="w-full px-3 py-2 bg-white border border-stone-300 rounded-sm text-stone-900 tabular-nums"
@@ -433,8 +465,8 @@ export function ManualIntakePage() {
                 id="manual-qty"
                 type="number"
                 inputMode="decimal"
-                step="0.1"
-                min="0.1"
+                step="any"
+                min="0.01"
                 value={qtyStr}
                 onChange={(e) => setQtyStr(e.target.value)}
                 className="w-full px-3 py-2.5 bg-white border border-stone-300 rounded-sm text-stone-900 tabular-nums"
@@ -465,7 +497,7 @@ export function ManualIntakePage() {
                 id="manual-price"
                 type="number"
                 inputMode="numeric"
-                step="10"
+                step="any"
                 min="1"
                 value={priceStr}
                 onChange={(e) => setPriceStr(e.target.value)}
@@ -506,8 +538,9 @@ export function ManualIntakePage() {
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 pt-1">
             <button
               type="button"
-              onClick={handleAddToQueue}
-              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-300 rounded-sm transition-colors"
+              disabled={isSubmitting}
+              onClick={() => void handleAddToQueue()}
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-stone-100 hover:bg-stone-200 disabled:opacity-50 text-stone-800 border border-stone-300 rounded-sm transition-colors"
             >
               <Plus className="w-4 h-4" aria-hidden="true" />
               <span>加入清單（連續登記多項）</span>
@@ -515,12 +548,15 @@ export function ManualIntakePage() {
 
             <button
               type="button"
-              onClick={handleConfirmDirectOrBatch}
-              className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] text-white rounded-sm transition-colors"
+              disabled={isSubmitting}
+              onClick={() => void handleConfirmDirectOrBatch()}
+              className="inline-flex items-center justify-center gap-2 px-6 py-2.5 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] disabled:bg-stone-300 disabled:text-stone-500 text-white rounded-sm transition-colors"
             >
               <Check className="w-4 h-4" aria-hidden="true" />
               <span>
-                {stagedLines.length > 0
+                {isSubmitting
+                  ? "入貨寫入中…"
+                  : stagedLines.length > 0
                   ? `確認批量入貨（${stagedLines.length} 項）`
                   : "確認入貨"}
               </span>

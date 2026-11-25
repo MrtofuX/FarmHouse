@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { Droplets } from "lucide-react";
 import { formatWeight, isYieldAbnormal, yieldRate } from "../../lib/calc";
 import { useInventoryStore } from "../../lib/store";
@@ -10,22 +10,42 @@ export function SoakPage() {
   const soaks = useInventoryStore((s) => s.soaks);
   const startSoak = useInventoryStore((s) => s.startSoak);
   const finishSoak = useInventoryStore((s) => s.finishSoak);
+  const syncFromServer = useInventoryStore((s) => s.syncFromServer);
   const showToast = useInventoryStore((s) => s.showToast);
 
   const [selectedSkuId, setSelectedSkuId] = useState<string>(() => skus[0]?.id ?? "");
   const [dryWeightStr, setDryWeightStr] = useState("1.0");
   const [formError, setFormError] = useState<string | null>(null);
+  const [isStarting, setIsStarting] = useState(false);
 
   // Inline finish drawer state
   const [editingBatchId, setEditingBatchId] = useState<string | null>(null);
   const [wetWeightStr, setWetWeightStr] = useState("");
   const [finishError, setFinishError] = useState<string | null>(null);
+  const [isFinishing, setIsFinishing] = useState(false);
+
+  useEffect(() => {
+    if (skus.length > 0 && !skus.some((s) => s.id === selectedSkuId)) {
+      setSelectedSkuId(skus[0].id);
+    }
+  }, [skus, selectedSkuId]);
+
+  useEffect(() => {
+    if (!editingBatchId) return;
+    const target = soaks.find((b) => b.id === editingBatchId);
+    if (!target || target.wetWeight !== null) {
+      setEditingBatchId(null);
+      setWetWeightStr("");
+      setFinishError(null);
+    }
+  }, [soaks, editingBatchId]);
 
   const skuMap = new Map(skus.map((s) => [s.id, s]));
   const activeSku = skuMap.get(selectedSkuId) ?? skus[0];
 
-  const handleStartSoak = (e: React.FormEvent) => {
+  const handleStartSoak = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isStarting) return;
     setFormError(null);
     const weight = Number(dryWeightStr);
     if (!activeSku) {
@@ -36,10 +56,18 @@ export function SoakPage() {
       setFormError("乾重必須大於 0");
       return;
     }
-    const created = startSoak(activeSku.id, weight);
-    if (created) {
-      setDryWeightStr("1.0");
-      showToast(`已開始浸發批次 ${created.batchNo}（${activeSku.name}）`);
+
+    setIsStarting(true);
+    try {
+      const created = await startSoak(activeSku.id, weight);
+      if (created) {
+        setDryWeightStr("1.0");
+        showToast(`已開始浸發批次 ${created.batchNo}（${activeSku.name}）`);
+      }
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : "建立浸發批次失敗，請稍後再試");
+    } finally {
+      setIsStarting(false);
     }
   };
 
@@ -49,17 +77,27 @@ export function SoakPage() {
     setFinishError(null);
   };
 
-  const handleSaveFinish = (batchId: string) => {
+  const handleSaveFinish = async (batchId: string) => {
+    if (isFinishing) return;
     setFinishError(null);
     const wet = Number(wetWeightStr);
     if (!Number.isFinite(wet) || wet <= 0) {
       setFinishError("發後重量必須大於 0");
       return;
     }
-    finishSoak(batchId, wet);
-    setEditingBatchId(null);
-    setWetWeightStr("");
-    showToast("已記錄發後重量並更新出成率");
+
+    setIsFinishing(true);
+    try {
+      await finishSoak(batchId, wet);
+      setEditingBatchId(null);
+      setWetWeightStr("");
+      showToast("已記錄發後重量並更新出成率");
+    } catch (err) {
+      setFinishError(err instanceof Error ? err.message : "更新發後重量失敗，請稍後再試");
+      void syncFromServer({ force: true });
+    } finally {
+      setIsFinishing(false);
+    }
   };
 
   const inProgressCount = soaks.filter((b) => b.wetWeight === null).length;
@@ -111,8 +149,8 @@ export function SoakPage() {
               id="soak-dry-weight"
               type="number"
               inputMode="decimal"
-              step="0.1"
-              min="0.1"
+              step="any"
+              min="0.01"
               value={dryWeightStr}
               onChange={(e) => setDryWeightStr(e.target.value)}
               className="w-full px-3 py-2.5 bg-white border border-stone-300 rounded-sm text-stone-900 tabular-nums"
@@ -121,10 +159,11 @@ export function SoakPage() {
 
           <button
             type="submit"
-            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] text-white rounded-sm transition-colors h-[46px]"
+            disabled={isStarting}
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] disabled:bg-stone-300 disabled:text-stone-500 text-white rounded-sm transition-colors h-[46px]"
           >
             <Droplets className="w-4 h-4" aria-hidden="true" />
-            <span>開始浸發</span>
+            <span>{isStarting ? "登記中…" : "開始浸發"}</span>
           </button>
         </div>
       </form>
@@ -221,8 +260,8 @@ export function SoakPage() {
                             id={`wet-${batch.id}`}
                             type="number"
                             inputMode="decimal"
-                            step="0.05"
-                            min="0.1"
+                            step="any"
+                            min="0.01"
                             value={wetWeightStr}
                             onChange={(e) => setWetWeightStr(e.target.value)}
                             className="w-full px-3 py-2 bg-white border border-stone-300 rounded-sm text-stone-900 tabular-nums"
@@ -231,15 +270,17 @@ export function SoakPage() {
                         <div className="flex items-center gap-2">
                           <button
                             type="button"
-                            onClick={() => handleSaveFinish(batch.id)}
-                            className="flex-1 sm:flex-none px-4 py-2.5 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] text-white rounded-sm transition-colors"
+                            disabled={isFinishing}
+                            onClick={() => void handleSaveFinish(batch.id)}
+                            className="flex-1 sm:flex-none px-4 py-2.5 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] disabled:bg-stone-300 disabled:text-stone-500 text-white rounded-sm transition-colors"
                           >
-                            儲存
+                            {isFinishing ? "儲存中…" : "儲存"}
                           </button>
                           <button
                             type="button"
+                            disabled={isFinishing}
                             onClick={() => setEditingBatchId(null)}
-                            className="flex-1 sm:flex-none px-4 py-2.5 text-sm text-stone-700 bg-white border border-stone-300 hover:bg-stone-100 rounded-sm transition-colors"
+                            className="flex-1 sm:flex-none px-4 py-2.5 text-sm text-stone-700 bg-white border border-stone-300 hover:bg-stone-100 rounded-sm transition-colors disabled:opacity-50"
                           >
                             取消
                           </button>

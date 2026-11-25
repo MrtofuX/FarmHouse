@@ -38,6 +38,7 @@ interface AppShellProps {
 
 export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [isResetting, setIsResetting] = useState(false);
 
   const toastMessage = useInventoryStore((s) => s.toastMessage);
   const clearToast = useInventoryStore((s) => s.clearToast);
@@ -47,6 +48,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
   const setDemoPasscode = useInventoryStore((s) => s.setDemoPasscode);
   const passcodeModalOpen = useInventoryStore((s) => s.passcodeModalOpen);
   const setPasscodeModalOpen = useInventoryStore((s) => s.setPasscodeModalOpen);
+  const syncFromServer = useInventoryStore((s) => s.syncFromServer);
   const resetDemoData = useInventoryStore((s) => s.resetDemoData);
   const showToast = useInventoryStore((s) => s.showToast);
 
@@ -55,6 +57,40 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
   useEffect(() => {
     setFallbackNotice(null);
   }, [currentRoute, setFallbackNotice]);
+
+  useEffect(() => {
+    if (passcodeModalOpen) {
+      setPasscodeDraft(demoPasscode);
+    }
+  }, [passcodeModalOpen, demoPasscode]);
+
+  useEffect(() => {
+    void syncFromServer({ force: true });
+
+    const handleFocus = () => {
+      void syncFromServer();
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void syncFromServer();
+      }
+    };
+
+    window.addEventListener("focus", handleFocus);
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    const intervalId = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void syncFromServer();
+      }
+    }, 8000);
+
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+      document.removeEventListener("visibilitychange", handleVisibility);
+      window.clearInterval(intervalId);
+    };
+  }, [syncFromServer]);
 
   const activeNav = NAV_ITEMS.find((item) => item.route === currentRoute) ?? NAV_ITEMS[0];
 
@@ -72,9 +108,20 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
     showToast("已更新 Demo 密碼設定");
   };
 
-  const handleReset = () => {
-    resetDemoData();
-    setSettingsOpen(false);
+  const handleReset = async () => {
+    if (isResetting) return;
+    setIsResetting(true);
+    try {
+      const ok = await resetDemoData();
+      if (ok) {
+        setSettingsOpen(false);
+      } else if (useInventoryStore.getState().passcodeModalOpen) {
+        setPasscodeDraft(useInventoryStore.getState().demoPasscode);
+        setSettingsOpen(false);
+      }
+    } finally {
+      setIsResetting(false);
+    }
   };
 
   return (
@@ -270,11 +317,12 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
               </p>
               <button
                 type="button"
-                onClick={handleReset}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-stone-100 hover:bg-stone-200 text-stone-900 border border-stone-300 rounded-sm transition-colors"
+                disabled={isResetting}
+                onClick={() => void handleReset()}
+                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-stone-100 hover:bg-stone-200 disabled:opacity-50 text-stone-900 border border-stone-300 rounded-sm transition-colors"
               >
                 <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                <span>重設全部示範數據</span>
+                <span>{isResetting ? "重設中…" : "重設全部示範數據"}</span>
               </button>
             </div>
 
@@ -331,7 +379,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
               需要輸入 Demo 密碼
             </h2>
             <p className="text-sm text-stone-600">
-              此 AI 功能受會議 Demo 密碼保護，請輸入密碼後再試。
+              此功能受會議 Demo 密碼保護，請輸入密碼後再試。
             </p>
             <div>
               <label htmlFor="demo-passcode-prompt" className="sr-only">

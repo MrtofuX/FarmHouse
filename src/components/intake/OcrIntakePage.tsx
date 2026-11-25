@@ -1,5 +1,13 @@
-import { useRef, useState } from "react";
-import { AlertTriangle, Camera, CheckCircle2, FileText, Loader2, Trash2, Upload } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Camera,
+  CheckCircle2,
+  FileText,
+  Loader2,
+  Trash2,
+  Upload,
+} from "lucide-react";
 import { getDemoOcrSample, requestInvoiceOcr } from "../../lib/api";
 import {
   formatHKD,
@@ -9,25 +17,38 @@ import {
   priceChange,
   round2,
 } from "../../lib/calc";
+import { todayIsoHK } from "../../lib/date";
 import { compressInvoiceImage } from "../../lib/image";
-import type { IntakeLine } from "../../lib/schemas";
+import type { OcrReviewLine, OcrReviewPayload } from "../../lib/schemas";
 import { useInventoryStore } from "../../lib/store";
 import { PageHeader } from "../ui/PageHeader";
 import { SectionLabel } from "../ui/SectionLabel";
 
-type OcrStage = "idle" | "compressing" | "uploading" | "review" | "confirmed";
+type OcrStage =
+  | "idle"
+  | "compressing"
+  | "uploading"
+  | "not_invoice"
+  | "review"
+  | "confirmed";
 
-interface EditableOcrLine extends IntakeLine {
+interface EditableOcrLine extends OcrReviewLine {
   localId: string;
   userEdited: boolean;
+  qtyStr: string;
+  priceStr: string;
 }
 
-function todayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
+function parsePositiveNumber(raw: string): number | null {
+  if (raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+
+function parseNonNegativeNumber(raw: string): number | null {
+  if (raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= 0 ? n : null;
 }
 
 export function OcrIntakePage() {
@@ -45,34 +66,79 @@ export function OcrIntakePage() {
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [isFallbackResult, setIsFallbackResult] = useState(false);
+  const [isSubmitting, setIsSubmitting] = useState(false);
 
   const [supplier, setSupplier] = useState("");
+  const [supplierConfidence, setSupplierConfidence] = useState(1);
   const [invoiceNo, setInvoiceNo] = useState("");
-  const [invoiceDate, setInvoiceDate] = useState(todayIso());
+  const [invoiceNoConfidence, setInvoiceNoConfidence] = useState(1);
+  const [invoiceDate, setInvoiceDate] = useState(() => todayIsoHK());
+  const [dateConfidence, setDateConfidence] = useState(1);
+  const [headerEdited, setHeaderEdited] = useState({
+    supplier: false,
+    invoiceNo: false,
+    date: false,
+  });
+
   const [lines, setLines] = useState<EditableOcrLine[]>([]);
+  const [ocrWarnings, setOcrWarnings] = useState<string[]>([]);
+  const [ocrChecks, setOcrChecks] = useState({
+    lineMathOk: true,
+    sumMatchesTotal: true,
+  });
+  const [invoiceStatedTotal, setInvoiceStatedTotal] = useState<number | null>(null);
   const [confirmedTotal, setConfirmedTotal] = useState<number>(0);
 
   const skuMap = new Map(skus.map((s) => [s.id, s]));
 
-  const cleanupPreview = () => {
-    if (previewUrl) {
-      URL.revokeObjectURL(previewUrl);
-      setPreviewUrl(null);
+  // Revoke object URL cleanly when preview changes or page unmounts
+  useEffect(() => {
+    return () => {
+      if (previewUrl) {
+        URL.revokeObjectURL(previewUrl);
+      }
+    };
+  }, [previewUrl]);
+
+  // Clear passcode auth error once the user updates the Demo passcode
+  useEffect(() => {
+    if (demoPasscode && errorMsg?.includes("密碼")) {
+      setErrorMsg(null);
     }
+  }, [demoPasscode, errorMsg]);
+
+  const cleanupPreview = () => {
+    setPreviewUrl(null);
   };
 
-  const populateReview = (data: ReturnType<typeof getDemoOcrSample>, fallback: boolean) => {
+  const populateReview = (data: OcrReviewPayload, fallback: boolean) => {
+    setIsFallbackResult(fallback);
+    setOcrWarnings(data.warnings ?? []);
+    setOcrChecks(data.checks ?? { lineMathOk: true, sumMatchesTotal: true });
+    setInvoiceStatedTotal(data.total);
+
+    if (!data.isInvoice) {
+      setLines([]);
+      setStage("not_invoice");
+      return;
+    }
+
     setSupplier(data.supplier);
+    setSupplierConfidence(data.supplierConfidence);
     setInvoiceNo(data.invoiceNo ?? "");
-    setInvoiceDate(data.date ?? todayIso());
+    setInvoiceNoConfidence(data.invoiceNoConfidence);
+    setInvoiceDate(data.date ?? todayIsoHK());
+    setDateConfidence(data.dateConfidence);
+    setHeaderEdited({ supplier: false, invoiceNo: false, date: false });
     setLines(
       data.lines.map((line, idx) => ({
         ...line,
         localId: `line-${Date.now()}-${idx}`,
         userEdited: false,
+        qtyStr: line.qty !== null ? String(line.qty) : "",
+        priceStr: line.unitPrice !== null ? String(line.unitPrice) : "",
       }))
     );
-    setIsFallbackResult(fallback);
     setStage("review");
   };
 
@@ -92,12 +158,6 @@ export function OcrIntakePage() {
 
       const outcome = await requestInvoiceOcr({
         imageBlob: compressed.blob,
-        skus: skus.map((s) => ({
-          id: s.id,
-          name: s.name,
-          category: s.category,
-          unit: s.unit,
-        })),
         passcode: demoPasscode,
       });
 
@@ -135,7 +195,14 @@ export function OcrIntakePage() {
           ? {
               ...line,
               ...patch,
+              conversionWarning: null,
               confidence: 1,
+              fieldConfidence: {
+                name: 1,
+                qty: 1,
+                unitPrice: 1,
+                subtotal: 1,
+              },
               userEdited: true,
             }
           : line
@@ -151,6 +218,9 @@ export function OcrIntakePage() {
     cleanupPreview();
     setStage("idle");
     setLines([]);
+    setOcrWarnings([]);
+    setOcrChecks({ lineMathOk: true, sumMatchesTotal: true });
+    setInvoiceStatedTotal(null);
     setErrorMsg(null);
     setIsFallbackResult(false);
     setFallbackNotice(null);
@@ -158,40 +228,74 @@ export function OcrIntakePage() {
 
   const hasUnmappedLine = lines.some((l) => !l.skuId);
   const hasInvalidNumbers = lines.some(
-    (l) => !Number.isFinite(l.qty) || l.qty <= 0 || !Number.isFinite(l.unitPrice) || l.unitPrice < 0
+    (l) =>
+      parsePositiveNumber(l.qtyStr) === null ||
+      parseNonNegativeNumber(l.priceStr) === null
   );
   const calculatedTotal = Math.round(
-    lines.reduce((sum, line) => sum + (Number(line.qty) || 0) * (Number(line.unitPrice) || 0), 0)
+    lines.reduce((sum, line) => {
+      const q = parsePositiveNumber(line.qtyStr) ?? 0;
+      const p = parseNonNegativeNumber(line.priceStr) ?? 0;
+      return sum + q * p;
+    }, 0)
   );
-  const canConfirm = lines.length > 0 && !hasUnmappedLine && !hasInvalidNumbers;
+  const canConfirm =
+    !isSubmitting && lines.length > 0 && !hasUnmappedLine && !hasInvalidNumbers;
 
-  const handleConfirm = () => {
+  const handleConfirm = async () => {
     if (!canConfirm) return;
-    const saved = addIntake({
-      supplier: supplier.trim() || "未知供應商",
-      invoiceNo: invoiceNo.trim() || undefined,
-      date: invoiceDate || todayIso(),
-      source: "ocr",
-      lines: lines.map(({ localId: _id, userEdited: _edited, ...rest }) => ({
-        ...rest,
-        qty: round2(rest.qty),
-        unitPrice: Math.round(rest.unitPrice),
-      })),
-    });
-    setConfirmedTotal(saved.total);
-    cleanupPreview();
-    setFallbackNotice(null);
-    setStage("confirmed");
-    showToast(`已確認入貨，共 ${saved.lines.length} 個品項（${formatHKD(saved.total)}）`);
+    setErrorMsg(null);
+    setIsSubmitting(true);
+
+    try {
+      const commitLines = lines.map((line) => {
+        const qty = parsePositiveNumber(line.qtyStr)!;
+        const unitPrice = parseNonNegativeNumber(line.priceStr)!;
+        return {
+          skuId: line.skuId,
+          rawName: line.rawName,
+          qty: round2(qty),
+          unit: line.unit,
+          unitPrice: Math.round(unitPrice),
+          confidence: line.confidence,
+        };
+      });
+
+      const saved = await addIntake({
+        supplier: supplier.trim() || "未知供應商",
+        invoiceNo: invoiceNo.trim() || undefined,
+        date: invoiceDate || todayIsoHK(),
+        source: "ocr",
+        lines: commitLines,
+      });
+
+      setConfirmedTotal(saved.total);
+      cleanupPreview();
+      setFallbackNotice(null);
+      setStage("confirmed");
+      showToast(
+        `已確認入貨，共 ${saved.lines.length} 個品項（${formatHKD(saved.total)}）`
+      );
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "寫入入貨紀錄失敗，請稍後再試");
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const recentOcrIntakes = intakes.slice(0, 5);
+
+  const showSupplierLow =
+    !headerEdited.supplier && supplierConfidence < LOW_CONFIDENCE_THRESHOLD;
+  const showInvoiceNoLow =
+    !headerEdited.invoiceNo && invoiceNoConfidence < LOW_CONFIDENCE_THRESHOLD;
+  const showDateLow = !headerEdited.date && dateConfidence < LOW_CONFIDENCE_THRESHOLD;
 
   return (
     <div className="space-y-6">
       <PageHeader
         title="影相入貨"
-        subtitle="拍攝或上載海味行送貨單，AI 自動讀取品項、數量與單價並即時比對歷史入貨價"
+        subtitle="拍攝或上載海味行送貨單，AI 自動讀取品項、數量與單價，自動換算香港斤両並比對歷史入貨價"
       />
 
       {errorMsg && (
@@ -277,6 +381,54 @@ export function OcrIntakePage() {
         </section>
       )}
 
+      {/* NOT INVOICE STAGE */}
+      {stage === "not_invoice" && (
+        <section className="bg-white border border-stone-200 rounded-sm p-6 md:p-8 text-center space-y-4">
+          <div className="mx-auto w-12 h-12 rounded-sm bg-amber-50 border border-amber-200 text-amber-800 flex items-center justify-center">
+            <AlertTriangle className="w-6 h-6" aria-hidden="true" />
+          </div>
+          {previewUrl && (
+            <img
+              src={previewUrl}
+              alt="已上載相片縮圖"
+              referrerPolicy="no-referrer"
+              className="mx-auto max-h-44 w-auto rounded-sm border border-stone-200 object-contain"
+            />
+          )}
+          <div className="space-y-1.5 max-w-md mx-auto">
+            <h2 className="text-base font-semibold text-stone-900">
+              呢張相似乎唔係送貨單或發票
+            </h2>
+            <p className="text-sm text-stone-600">
+              請對準海味行送貨單或手寫單據重新拍攝，確保光線充足及字跡清晰。
+            </p>
+            {ocrWarnings.length > 0 && (
+              <ul className="mt-2 text-left text-xs text-amber-800 bg-amber-50 border border-amber-200 rounded-sm px-3 py-2 space-y-1">
+                {ocrWarnings.map((w, idx) => (
+                  <li key={idx}>· {w}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-1">
+            <button
+              type="button"
+              onClick={handleCancel}
+              className="w-full sm:w-auto px-5 py-2.5 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] text-white rounded-sm transition-colors"
+            >
+              重新拍攝 / 上載
+            </button>
+            <button
+              type="button"
+              onClick={handleLoadDemoInvoice}
+              className="w-full sm:w-auto px-5 py-2.5 text-sm font-medium bg-stone-100 hover:bg-stone-200 text-stone-800 border border-stone-300 rounded-sm transition-colors"
+            >
+              使用示範送貨單體驗
+            </button>
+          </div>
+        </section>
+      )}
+
       {/* REVIEW STAGE */}
       {stage === "review" && (
         <section className="space-y-4">
@@ -289,6 +441,37 @@ export function OcrIntakePage() {
                 黃底代表識別信心低於 80%，修改後即視為 100% 已核對
               </span>
             </div>
+
+            {ocrWarnings.length > 0 && (
+              <div
+                role="status"
+                className="bg-amber-50 border border-amber-200 rounded-sm px-3.5 py-2.5 space-y-1"
+              >
+                <div className="text-xs font-medium text-amber-800">
+                  單據核對提醒（{ocrWarnings.length} 項）
+                </div>
+                <ul className="text-xs text-amber-800 space-y-0.5">
+                  {ocrWarnings.map((warning, idx) => (
+                    <li key={idx}>· {warning}</li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {(!ocrChecks.lineMathOk || !ocrChecks.sumMatchesTotal) && (
+              <div
+                role="alert"
+                className="bg-red-50 border border-red-200 rounded-sm px-3.5 py-2.5 text-xs text-red-800 tabular-nums"
+              >
+                單據原列金額與系統核數存在差異
+                {invoiceStatedTotal !== null
+                  ? `（單據列明合計 ${formatHKD(invoiceStatedTotal)}，現計算合計 ${formatHKD(
+                      calculatedTotal
+                    )}）`
+                  : ""}
+                ，請逐行覆核數量與單價。
+              </div>
+            )}
 
             {previewUrl && (
               <div className="flex items-center gap-4 pb-2">
@@ -308,38 +491,66 @@ export function OcrIntakePage() {
               <div>
                 <label htmlFor="ocr-supplier" className="block text-xs text-stone-600 mb-1">
                   供應商
+                  {showSupplierLow && (
+                    <span className="text-amber-700 ml-1">（請覆核）</span>
+                  )}
                 </label>
                 <input
                   id="ocr-supplier"
                   type="text"
                   value={supplier}
-                  onChange={(e) => setSupplier(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-stone-300 rounded-sm text-stone-900"
+                  onChange={(e) => {
+                    setSupplier(e.target.value);
+                    setHeaderEdited((prev) => ({ ...prev, supplier: true }));
+                  }}
+                  className={`w-full px-3 py-2 border rounded-sm text-stone-900 ${
+                    showSupplierLow
+                      ? "bg-amber-50 border-amber-400"
+                      : "bg-white border-stone-300"
+                  }`}
                 />
               </div>
               <div>
                 <label htmlFor="ocr-invoice-no" className="block text-xs text-stone-600 mb-1">
                   送貨單號
+                  {showInvoiceNoLow && (
+                    <span className="text-amber-700 ml-1">（請覆核）</span>
+                  )}
                 </label>
                 <input
                   id="ocr-invoice-no"
                   type="text"
                   value={invoiceNo}
-                  onChange={(e) => setInvoiceNo(e.target.value)}
+                  onChange={(e) => {
+                    setInvoiceNo(e.target.value);
+                    setHeaderEdited((prev) => ({ ...prev, invoiceNo: true }));
+                  }}
                   placeholder="選填"
-                  className="w-full px-3 py-2 bg-white border border-stone-300 rounded-sm text-stone-900 tabular-nums"
+                  className={`w-full px-3 py-2 border rounded-sm text-stone-900 tabular-nums ${
+                    showInvoiceNoLow
+                      ? "bg-amber-50 border-amber-400"
+                      : "bg-white border-stone-300"
+                  }`}
                 />
               </div>
               <div>
                 <label htmlFor="ocr-date" className="block text-xs text-stone-600 mb-1">
                   入貨日期
+                  {showDateLow && <span className="text-amber-700 ml-1">（請覆核）</span>}
                 </label>
                 <input
                   id="ocr-date"
                   type="date"
                   value={invoiceDate}
-                  onChange={(e) => setInvoiceDate(e.target.value)}
-                  className="w-full px-3 py-2 bg-white border border-stone-300 rounded-sm text-stone-900 tabular-nums"
+                  onChange={(e) => {
+                    setInvoiceDate(e.target.value);
+                    setHeaderEdited((prev) => ({ ...prev, date: true }));
+                  }}
+                  className={`w-full px-3 py-2 border rounded-sm text-stone-900 tabular-nums ${
+                    showDateLow
+                      ? "bg-amber-50 border-amber-400"
+                      : "bg-white border-stone-300"
+                  }`}
                 />
               </div>
             </div>
@@ -353,14 +564,36 @@ export function OcrIntakePage() {
               )}
 
               {lines.map((line) => {
-                const isLowConf = !line.userEdited && line.confidence < LOW_CONFIDENCE_THRESHOLD;
+                const qtyVal = parsePositiveNumber(line.qtyStr);
+                const priceVal = parseNonNegativeNumber(line.priceStr);
+                const isQtyMissing = qtyVal === null;
+                const isPriceMissing = priceVal === null;
+
+                const isNameLow =
+                  !line.userEdited && line.fieldConfidence.name < LOW_CONFIDENCE_THRESHOLD;
+                const isQtyLow =
+                  !line.userEdited &&
+                  (isQtyMissing || line.fieldConfidence.qty < LOW_CONFIDENCE_THRESHOLD);
+                const isPriceLow =
+                  !line.userEdited &&
+                  (isPriceMissing ||
+                    line.fieldConfidence.unitPrice < LOW_CONFIDENCE_THRESHOLD);
+
+                const isLowConf =
+                  (!line.userEdited && line.confidence < LOW_CONFIDENCE_THRESHOLD) ||
+                  isQtyMissing ||
+                  isPriceMissing;
+
                 const matchedSku = line.skuId ? skuMap.get(line.skuId) : undefined;
                 const spike =
-                  matchedSku && isPriceSpike(line.unitPrice, matchedSku.unitPrice);
-                const pctDiff = matchedSku
-                  ? priceChange(line.unitPrice, matchedSku.unitPrice)
-                  : 0;
-                const subtotal = Math.round((Number(line.qty) || 0) * (Number(line.unitPrice) || 0));
+                  matchedSku !== undefined &&
+                  priceVal !== null &&
+                  isPriceSpike(priceVal, matchedSku.unitPrice);
+                const pctDiff =
+                  matchedSku !== undefined && priceVal !== null
+                    ? priceChange(priceVal, matchedSku.unitPrice)
+                    : 0;
+                const subtotal = Math.round((qtyVal ?? 0) * (priceVal ?? 0));
 
                 return (
                   <div
@@ -371,10 +604,15 @@ export function OcrIntakePage() {
                   >
                     <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0">
-                        <div className="text-sm font-semibold text-stone-900">
-                          {line.rawName}
+                        <div className="text-sm font-semibold text-stone-900 flex flex-wrap items-baseline gap-x-2">
+                          <span>{line.rawName}</span>
+                          {line.spec && (
+                            <span className="text-xs font-normal text-stone-600">
+                              規格：{line.spec}
+                            </span>
+                          )}
                         </div>
-                        <div className="text-xs text-stone-500 mt-0.5 flex flex-wrap items-center gap-2">
+                        <div className="text-xs text-stone-500 mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
                           <span
                             className={
                               isLowConf ? "text-amber-700 font-medium" : "text-stone-500"
@@ -386,6 +624,9 @@ export function OcrIntakePage() {
                                   isLowConf ? "（請覆核）" : ""
                                 }`}
                           </span>
+                          {isNameLow && (
+                            <span className="text-amber-700">· 品名字跡待確認</span>
+                          )}
                           <span>·</span>
                           <span className="tabular-nums">小計 {formatHKD(subtotal)}</span>
                         </div>
@@ -400,6 +641,34 @@ export function OcrIntakePage() {
                         <Trash2 className="w-4 h-4" aria-hidden="true" />
                       </button>
                     </div>
+
+                    {/* HK Unit Conversion Caption or Warning */}
+                    {line.unitConverted &&
+                      line.rawQty !== null &&
+                      line.rawUnit !== null && (
+                        <div className="text-xs text-[#253b33] bg-[#f8f6f0] border border-stone-200 rounded-sm px-2.5 py-1.5 tabular-nums">
+                          單據原文：{line.rawQty} {line.rawUnit}
+                          {line.rawUnitPrice !== null
+                            ? ` @ ${formatHKD(line.rawUnitPrice)}`
+                            : ""}{" "}
+                          → 已換算：{line.qty !== null ? line.qty : "—"} {line.unit}
+                          {line.unitPrice !== null
+                            ? ` @ ${formatHKD(line.unitPrice)}`
+                            : ""}
+                        </div>
+                      )}
+
+                    {line.conversionWarning && (
+                      <div className="text-xs text-amber-800 bg-amber-100/60 border border-amber-300 rounded-sm px-2.5 py-1.5">
+                        {line.conversionWarning}
+                      </div>
+                    )}
+
+                    {!line.lineMathOk && !line.userEdited && (
+                      <div className="text-xs text-amber-800">
+                        注意：單據本行「數量 × 單價」與原列小計不符，請覆核數字。
+                      </div>
+                    )}
 
                     {/* System Item Mapping */}
                     <div>
@@ -441,53 +710,90 @@ export function OcrIntakePage() {
                       <div>
                         <label
                           htmlFor={`qty-${line.localId}`}
-                          className="block text-xs text-stone-600 mb-1"
+                          className={`block text-xs mb-1 ${
+                            isQtyMissing
+                              ? "text-red-800 font-medium"
+                              : isQtyLow
+                              ? "text-amber-700 font-medium"
+                              : "text-stone-600"
+                          }`}
                         >
                           數量（{line.unit}）
+                          {isQtyMissing
+                            ? "（必填）"
+                            : isQtyLow
+                            ? `（信心 ${Math.round(line.fieldConfidence.qty * 100)}%）`
+                            : ""}
                         </label>
                         <input
                           id={`qty-${line.localId}`}
                           type="number"
                           inputMode="decimal"
-                          step="0.1"
-                          min="0.1"
-                          value={line.qty}
+                          step="any"
+                          min="0.01"
+                          placeholder="請輸入數量"
+                          value={line.qtyStr}
                           onChange={(e) =>
                             updateLine(line.localId, {
-                              qty: Number(e.target.value),
+                              qtyStr: e.target.value,
                             })
                           }
-                          className="w-full px-3 py-2 bg-white border border-stone-300 rounded-sm text-stone-900 tabular-nums"
+                          className={`w-full px-3 py-2 bg-white border rounded-sm text-stone-900 tabular-nums ${
+                            isQtyMissing
+                              ? "border-red-800"
+                              : isQtyLow
+                              ? "border-amber-500"
+                              : "border-stone-300"
+                          }`}
                         />
                       </div>
 
                       <div>
                         <label
                           htmlFor={`price-${line.localId}`}
-                          className="block text-xs text-stone-600 mb-1"
+                          className={`block text-xs mb-1 ${
+                            isPriceMissing
+                              ? "text-red-800 font-medium"
+                              : isPriceLow
+                              ? "text-amber-700 font-medium"
+                              : "text-stone-600"
+                          }`}
                         >
                           單價（HKD／{line.unit}）
+                          {isPriceMissing
+                            ? "（必填）"
+                            : isPriceLow
+                            ? `（信心 ${Math.round(line.fieldConfidence.unitPrice * 100)}%）`
+                            : ""}
                         </label>
                         <input
                           id={`price-${line.localId}`}
                           type="number"
                           inputMode="numeric"
-                          step="10"
+                          step="any"
                           min="0"
-                          value={line.unitPrice}
+                          placeholder="請輸入單價"
+                          value={line.priceStr}
                           onChange={(e) =>
                             updateLine(line.localId, {
-                              unitPrice: Number(e.target.value),
+                              priceStr: e.target.value,
                             })
                           }
-                          className="w-full px-3 py-2 bg-white border border-stone-300 rounded-sm text-stone-900 tabular-nums"
+                          className={`w-full px-3 py-2 bg-white border rounded-sm text-stone-900 tabular-nums ${
+                            isPriceMissing
+                              ? "border-red-800"
+                              : isPriceLow
+                              ? "border-amber-500"
+                              : "border-stone-300"
+                          }`}
                         />
                       </div>
                     </div>
 
                     {spike && matchedSku && (
                       <div className="text-xs font-medium text-red-800 tabular-nums">
-                        單價比上次（{formatHKD(matchedSku.unitPrice)}）高 {formatPercent(pctDiff)}
+                        單價比上次（{formatHKD(matchedSku.unitPrice)}）高{" "}
+                        {formatPercent(pctDiff)}
                       </div>
                     )}
                   </div>
@@ -507,18 +813,19 @@ export function OcrIntakePage() {
               <div className="flex items-center gap-3">
                 <button
                   type="button"
+                  disabled={isSubmitting}
                   onClick={handleCancel}
-                  className="flex-1 sm:flex-none px-4 py-2.5 text-sm font-medium text-stone-700 bg-white hover:bg-stone-100 border border-stone-300 rounded-sm transition-colors"
+                  className="flex-1 sm:flex-none px-4 py-2.5 text-sm font-medium text-stone-700 bg-white hover:bg-stone-100 border border-stone-300 rounded-sm transition-colors disabled:opacity-50"
                 >
                   取消
                 </button>
                 <button
                   type="button"
                   disabled={!canConfirm}
-                  onClick={handleConfirm}
+                  onClick={() => void handleConfirm()}
                   className="flex-1 sm:flex-none px-5 py-2.5 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] disabled:bg-stone-300 disabled:text-stone-500 text-white rounded-sm transition-colors"
                 >
-                  確認入貨
+                  {isSubmitting ? "入庫中…" : "確認入貨"}
                 </button>
               </div>
             </div>
@@ -526,6 +833,11 @@ export function OcrIntakePage() {
             {hasUnmappedLine && (
               <p className="text-xs text-red-800">
                 尚有未對應系統品項的項目，請先於下拉選單選擇對應品項或移除該行。
+              </p>
+            )}
+            {!hasUnmappedLine && hasInvalidNumbers && (
+              <p className="text-xs text-red-800">
+                尚有項目缺少有效數量或單價，請補填紅框欄位後再確認入貨。
               </p>
             )}
           </div>
@@ -560,7 +872,9 @@ export function OcrIntakePage() {
       <section className="bg-white border border-stone-200 rounded-sm">
         <div className="px-4 md:px-5 py-3.5 border-b border-stone-200 flex items-center justify-between">
           <SectionLabel>最近入貨紀錄</SectionLabel>
-          <span className="text-xs text-stone-500 tabular-nums">顯示最近 {recentOcrIntakes.length} 筆</span>
+          <span className="text-xs text-stone-500 tabular-nums">
+            顯示最近 {recentOcrIntakes.length} 筆
+          </span>
         </div>
         {recentOcrIntakes.length === 0 ? (
           <div className="px-5 py-8 text-center text-sm text-stone-500">

@@ -1,9 +1,15 @@
 import ocrSampleMock from "../../mocks/ocr-sample.json";
 import chatFallbackMock from "../../mocks/chat-fallback.json";
-import { ocrResponseSchema } from "./schemas";
-import type { MonthlyUsagePoint, OcrResponse, Sku, SoakBatch, StockCount } from "./schemas";
+import type {
+  MonthlyUsagePoint,
+  OcrReviewPayload,
+  Sku,
+  SoakBatch,
+  StockCount,
+} from "./schemas";
 import {
   abnormalSoakBatches,
+  categoryTotals,
   formatHKD,
   formatSignedHKD,
   formatWeight,
@@ -32,22 +38,41 @@ export type ApiCallOutcome<T> =
   | { ok: true; data: T; isFallback: true; reason: string }
   | { ok: false; status: 401; message: string };
 
-export function getDemoOcrSample(): OcrResponse {
-  return ocrResponseSchema.parse(ocrSampleMock);
+export function getDemoOcrSample(): OcrReviewPayload {
+  const sample = ocrSampleMock as OcrReviewPayload;
+  return {
+    ...sample,
+    lines: sample.lines.map((l) => ({
+      ...l,
+      fieldConfidence: { ...l.fieldConfidence },
+    })),
+    checks: { ...sample.checks },
+    warnings: [...sample.warnings],
+  };
+}
+
+function isOcrReviewPayload(value: unknown): value is OcrReviewPayload {
+  if (!value || typeof value !== "object") return false;
+  const obj = value as Record<string, unknown>;
+  return (
+    typeof obj.isInvoice === "boolean" &&
+    typeof obj.supplier === "string" &&
+    Array.isArray(obj.lines) &&
+    Array.isArray(obj.warnings) &&
+    typeof obj.computedTotal === "number"
+  );
 }
 
 export async function requestInvoiceOcr(params: {
   imageBlob: Blob;
-  skus: Pick<Sku, "id" | "name" | "category" | "unit">[];
   passcode: string;
-}): Promise<ApiCallOutcome<OcrResponse>> {
+}): Promise<ApiCallOutcome<OcrReviewPayload>> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
 
   try {
     const formData = new FormData();
     formData.append("image", params.imageBlob, "invoice.jpg");
-    formData.append("skus", JSON.stringify(params.skus));
 
     const headers: Record<string, string> = {
       "x-session-id": getSessionId(),
@@ -94,9 +119,8 @@ export async function requestInvoiceOcr(params: {
       };
     }
 
-    const json = await res.json();
-    const parsed = ocrResponseSchema.safeParse(json);
-    if (!parsed.success) {
+    const json: unknown = await res.json();
+    if (!isOcrReviewPayload(json)) {
       return {
         ok: true,
         data: getDemoOcrSample(),
@@ -105,7 +129,7 @@ export async function requestInvoiceOcr(params: {
       };
     }
 
-    return { ok: true, data: parsed.data, isFallback: false };
+    return { ok: true, data: json, isFallback: false };
   } catch {
     return {
       ok: true,
@@ -129,7 +153,8 @@ export const CHAT_SUGGESTIONS: string[] = chatFallbackMock.suggestions;
 
 /**
  * Generates an accurate fallback response computed directly from current live store context
- * when the API is offline, rate-limited, or times out (>20s).
+ * when the API is offline, rate-limited, or times out (>20s), including valid `<chart>` JSON
+ * blocks so the UI rendering path matches live Gemini responses verbatim.
  */
 export function buildContextAwareFallback(
   question: string,
@@ -140,24 +165,37 @@ export function buildContextAwareFallback(
   if (q.includes("花膠")) {
     const mawSkus = context.skus.filter((s) => s.category === "花膠");
     const latestMonth = context.monthlyUsage[context.monthlyUsage.length - 1];
-    const abnormalMaw = abnormalSoakBatches(context.soaks, context.skus).filter((b) =>
-      mawSkus.some((s) => s.id === b.skuId)
+    const abnormalMaw = abnormalSoakBatches(context.soaks, context.skus).filter(
+      (b) => mawSkus.some((s) => s.id === b.skuId)
     );
     const lines = mawSkus.map(
       (s) =>
-        `- ${s.name}：理論庫存 ${formatWeight(s.theoreticalQty)} ${s.unit}，單價 ${formatHKD(
+        `- ${s.name}：${formatWeight(s.theoreticalQty)}${s.unit} × ${formatHKD(
           s.unitPrice
-        )}／${s.unit}，存貨值 ${formatHKD(stockValue(s))}`
+        )} = ${formatHKD(stockValue(s))}`
     );
     const abnormalNote =
       abnormalMaw.length > 0
-        ? `\n\n異常提醒：批次 ${abnormalMaw[0].batchNo} 出成率為 ${(
+        ? `\n- 異常提醒：批次 ${abnormalMaw[0].batchNo} 出成率為 ${(
             yieldRate(abnormalMaw[0]) ?? 0
-          ).toFixed(2)}x，低於標準 90%，建議廚房覆核浸發水溫及時間。`
+          ).toFixed(2)}x，低於標準 90%，建議覆核浸發工序。`
         : "";
-    return `根據目前示範數據，${latestMonth?.month ?? "本月"}花膠類用量成本約為 ${formatHKD(
+    const chartBlock = JSON.stringify({
+      type: "line",
+      title: "近六個月花膠用量成本（HKD）",
+      x: context.monthlyUsage.map((m) => m.month),
+      series: [
+        {
+          name: "花膠用量成本(HKD)",
+          data: context.monthlyUsage.map((m) => m.mawCost),
+        },
+      ],
+    });
+    return `${latestMonth?.month ?? "今個月"}花膠用量成本約為 ${formatHKD(
       latestMonth?.mawCost ?? 46800
-    )}。\n\n現時花膠品項庫存（共 ${mawSkus.length} 個品項）：\n${lines.join("\n")}${abnormalNote}`;
+    )}，現有 ${mawSkus.length} 個花膠品項：\n${lines.join(
+      "\n"
+    )}${abnormalNote}\n\n<chart>\n${chartBlock}\n</chart>`;
   }
 
   if (q.includes("鮑魚")) {
@@ -165,13 +203,25 @@ export function buildContextAwareFallback(
     const total = totalStockValue(abaloneSkus);
     const lines = abaloneSkus.map((s) => {
       const lowNote = s.theoreticalQty < s.minQty ? "（低於安全存量，建議補貨）" : "";
-      return `- ${s.name}：${formatWeight(s.theoreticalQty)} ${s.unit}（安全存量 ${formatWeight(
-        s.minQty
-      )} ${s.unit}），存貨值 ${formatHKD(stockValue(s))}${lowNote}`;
+      return `- ${s.name}：${formatWeight(s.theoreticalQty)}${s.unit} × ${formatHKD(
+        s.unitPrice
+      )} = ${formatHKD(stockValue(s))}${lowNote}`;
     });
-    return `現時鮑魚類共有 ${abaloneSkus.length} 個品項，庫存總值 ${formatHKD(
+    const catTotals = categoryTotals(context.skus);
+    const chartBlock = JSON.stringify({
+      type: "bar",
+      title: "各類乾貨現存庫存值（HKD）",
+      x: catTotals.map((c) => c.category),
+      series: [
+        {
+          name: "庫存總值(HKD)",
+          data: catTotals.map((c) => c.value),
+        },
+      ],
+    });
+    return `鮑魚類現有 ${abaloneSkus.length} 個品項，庫存總值 ${formatHKD(
       total
-    )}：\n\n${lines.join("\n")}`;
+    )}：\n${lines.join("\n")}\n\n<chart>\n${chartBlock}\n</chart>`;
   }
 
   if (q.includes("差異") || q.includes("盤點")) {
@@ -188,35 +238,36 @@ export function buildContextAwareFallback(
         return { sku, diffQty, diffVal };
       })
       .filter((x): x is NonNullable<typeof x> => x !== null)
-      .sort((a, b) => a.diffVal - b.diffVal);
+      .sort((a, b) => Math.abs(b.diffVal) - Math.abs(a.diffVal));
 
     if (diffs.length === 0) {
       return "最新一次盤點全部品項均無明顯差異，帳實相符。";
     }
 
-    const lines = diffs.slice(0, 5).map(
+    const top3 = diffs.slice(0, 3);
+    const lines = top3.map(
       (d) =>
-        `- ${d.sku.name}：差異 ${d.diffQty > 0 ? "+" : ""}${d.diffQty.toFixed(1)} ${
+        `- ${d.sku.name}：差異 ${d.diffQty > 0 ? "+" : ""}${d.diffQty.toFixed(1)}${
           d.sku.unit
-        }（${formatSignedHKD(d.diffVal)}）`
+        } × ${formatHKD(d.sku.unitPrice)} = ${formatSignedHKD(d.diffVal)}`
     );
-    return `最新一次盤點（${latest?.date ?? "本月"}）總差異金額為 ${formatSignedHKD(
+    return `最新一次盤點（${latest?.date ?? "本月"}）總差異為 ${formatSignedHKD(
       totalVar
-    )}，主要差異品項如下：\n\n${lines.join(
+    )}，差異金額最大嘅 3 個品項：\n${lines.join(
       "\n"
-    )}\n\n建議優先核對負差異較大品項的出倉領料及浸發前過磅記錄。`;
+    )}\n- 建議優先核對負差異較大品項嘅出倉領料及浸發前過磅記錄。`;
   }
 
   const totalVal = totalStockValue(context.skus);
   const lowItems = lowStockSkus(context.skus);
   const abnormal = abnormalSoakBatches(context.soaks, context.skus);
-  return `現時系統追蹤 ${context.skus.length} 個品項，庫存總值 ${formatHKD(
+  return `系統目前追蹤 ${context.skus.length} 個品項，庫存總值 ${formatHKD(
     totalVal
-  )}。\n\n- 低於安全存量品項：${lowItems.length} 項${
+  )}：\n- 低於安全存量：${lowItems.length} 項${
     lowItems.length > 0 ? `（${lowItems.map((s) => s.name).join("、")}）` : ""
   }\n- 出成率異常批次：${abnormal.length} 批${
     abnormal.length > 0 ? `（${abnormal.map((b) => b.batchNo).join("、")}）` : ""
-  }\n\n如需查詢特定品項，可直接輸入「鮑魚」、「花膠」或「盤點差異」。`;
+  }\n- 如需查詢特定品項或趨勢，可直接輸入「鮑魚」、「花膠」或「盤點差異」。`;
 }
 
 export async function streamInventoryChat(params: {
@@ -237,12 +288,12 @@ export async function streamInventoryChat(params: {
       headers["x-demo-passcode"] = params.passcode;
     }
 
+    // B4: Thin payload — server injects authoritative context from inventoryRepository
     const res = await fetch("/api/chat", {
       method: "POST",
       headers,
       body: JSON.stringify({
         messages: params.messages,
-        context: params.context,
       }),
       signal: controller.signal,
     });

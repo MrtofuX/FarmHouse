@@ -42,27 +42,41 @@ export async function compressInvoiceImage(file: File): Promise<CompressedImage>
   const sourceUrl = URL.createObjectURL(file);
   try {
     const img = await loadImage(sourceUrl);
-    const scale = Math.min(1, MAX_LONG_EDGE / Math.max(img.width, img.height));
-    const width = Math.max(1, Math.round(img.width * scale));
-    const height = Math.max(1, Math.round(img.height * scale));
+    let maxEdge = MAX_LONG_EDGE;
+    let width = img.width;
+    let height = img.height;
+    let blob: Blob | null = null;
 
     const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
     const ctx = canvas.getContext("2d");
     if (!ctx) throw new Error("瀏覽器不支援圖片處理");
 
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, width, height);
-    ctx.drawImage(img, 0, 0, width, height);
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const scale = Math.min(1, maxEdge / Math.max(img.width, img.height));
+      width = Math.max(1, Math.round(img.width * scale));
+      height = Math.max(1, Math.round(img.height * scale));
+      canvas.width = width;
+      canvas.height = height;
 
-    let quality = 0.84;
-    let blob = await canvasToBlob(canvas, quality);
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, width, height);
+      ctx.drawImage(img, 0, 0, width, height);
 
-    while (blob.size > MAX_BYTES && quality > 0.4) {
-      quality = Math.max(0.35, quality - 0.14);
+      let quality = 0.84;
       blob = await canvasToBlob(canvas, quality);
+
+      while (blob.size > MAX_BYTES && quality > 0.4) {
+        quality = Math.max(0.35, quality - 0.14);
+        blob = await canvasToBlob(canvas, quality);
+      }
+
+      if (blob.size <= MAX_BYTES) {
+        break;
+      }
+      maxEdge = Math.round(maxEdge * 0.72);
     }
+
+    if (!blob) throw new Error("圖片壓縮失敗");
 
     const previewUrl = URL.createObjectURL(blob);
     return {

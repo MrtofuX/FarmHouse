@@ -1,9 +1,9 @@
 import { create } from "zustand";
 import { persist } from "zustand/middleware";
 import { round2 } from "./calc";
-import { inventoryRepository } from "./data/repository";
+import { ApiRequestError, inventoryRepository } from "./data/repository";
+import { todayIsoHK } from "./date";
 import type {
-  Category,
   Intake,
   IntakeLine,
   MonthlyUsagePoint,
@@ -14,53 +14,41 @@ import type {
   StockCountItem,
 } from "./schemas";
 
-function todayIso(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, "0");
-  const d = String(now.getDate()).padStart(2, "0");
-  return `${y}-${m}-${d}`;
-}
-
-function categoryPrefix(category: Category): string {
-  switch (category) {
-    case "鮑魚":
-      return "AB";
-    case "海參":
-      return "SC";
-    case "魚翅":
-      return "FN";
-    case "花膠":
-      return "FM";
-  }
-}
-
 export interface InventoryStoreState {
+  version: number;
   skus: Sku[];
   soaks: SoakBatch[];
   counts: StockCount[];
   intakes: Intake[];
   monthlyUsage: MonthlyUsagePoint[];
+  suppliers: string[];
 
-  // Ephemeral / session UI state
+  // Ephemeral session UI state (kept in JS memory only; never persisted to localStorage)
   demoPasscode: string;
   passcodeModalOpen: boolean;
   toastMessage: string | null;
   fallbackNotice: string | null;
+  isSyncing: boolean;
 
-  // Actions
+  // Server sync & CRUD actions
+  syncFromServer: (opts?: { force?: boolean }) => Promise<void>;
   addIntake: (payload: {
     supplier: string;
     invoiceNo?: string;
     date: string;
     source: "ocr" | "manual";
     lines: IntakeLine[];
-  }) => Intake;
-  createSku: (input: NewSkuInput & { unitPrice: number; initialQty?: number }) => Sku;
-  startSoak: (skuId: string, dryWeight: number) => SoakBatch | null;
-  finishSoak: (batchId: string, wetWeight: number) => void;
-  submitStockCount: (items: StockCountItem[], date?: string) => StockCount;
-  resetDemoData: () => void;
+  }) => Promise<Intake>;
+  createSku: (
+    input: NewSkuInput & { unitPrice: number; initialQty?: number }
+  ) => Promise<Sku>;
+  startSoak: (skuId: string, dryWeight: number) => Promise<SoakBatch | null>;
+  finishSoak: (batchId: string, wetWeight: number) => Promise<boolean>;
+  submitStockCount: (
+    items: StockCountItem[],
+    date?: string
+  ) => Promise<StockCount>;
+  resetDemoData: () => Promise<boolean>;
 
   setDemoPasscode: (passcode: string) => void;
   setPasscodeModalOpen: (open: boolean) => void;
@@ -72,144 +60,159 @@ export interface InventoryStoreState {
 const initialSnapshot = inventoryRepository.getInitialSnapshot();
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
+let syncInFlight = false;
+let mutationEpoch = 0;
 
 export const useInventoryStore = create<InventoryStoreState>()(
   persist(
     (set, get) => ({
+      version: initialSnapshot.version,
       skus: initialSnapshot.skus,
       soaks: initialSnapshot.soaks,
       counts: initialSnapshot.counts,
       intakes: initialSnapshot.intakes,
       monthlyUsage: initialSnapshot.monthlyUsage,
+      suppliers: initialSnapshot.suppliers,
 
       demoPasscode: "",
       passcodeModalOpen: false,
       toastMessage: null,
       fallbackNotice: null,
+      isSyncing: false,
 
-      addIntake: ({ supplier, invoiceNo, date, source, lines }) => {
-        const validLines = lines.filter((l) => l.qty > 0 && l.unitPrice >= 0);
-        const total = Math.round(
-          validLines.reduce((sum, line) => sum + line.qty * line.unitPrice, 0)
-        );
-        const newIntake: Intake = {
-          id: `intake-${Date.now()}`,
+      syncFromServer: async (opts) => {
+        if (syncInFlight) return;
+        syncInFlight = true;
+        const startEpoch = mutationEpoch;
+        set({ isSyncing: true });
+        try {
+          const since = opts?.force ? undefined : get().version;
+          const result = await inventoryRepository.fetchInventory(since);
+          // Discard stale response if a local mutation ran while this poll was in flight
+          if (startEpoch !== mutationEpoch) {
+            return;
+          }
+          if (!result.unchanged) {
+            const { state } = result;
+            const currentVersion = get().version;
+            if (!opts?.force && state.version < currentVersion) {
+              return;
+            }
+            set({
+              version: state.version,
+              skus: state.skus,
+              soaks: state.soaks,
+              counts: state.counts,
+              intakes: state.intakes,
+              monthlyUsage: state.monthlyUsage,
+              suppliers: state.suppliers,
+            });
+          }
+        } catch {
+          // Keep current cached state cleanly if network blips
+        } finally {
+          syncInFlight = false;
+          set({ isSyncing: false });
+        }
+      },
+
+      addIntake: async ({ supplier, invoiceNo, date, source, lines }) => {
+        const validLines = lines
+          .filter((l): l is IntakeLine & { skuId: string } =>
+            Boolean(l.skuId && l.qty > 0 && l.unitPrice >= 0)
+          )
+          .map((l) => ({
+            skuId: l.skuId,
+            rawName: l.rawName,
+            qty: round2(l.qty),
+            unit: l.unit,
+            unitPrice: Math.round(l.unitPrice),
+            confidence: l.confidence,
+          }));
+
+        const res = await inventoryRepository.addIntake({
           supplier: supplier.trim() || "未知供應商",
           invoiceNo: invoiceNo?.trim() || undefined,
-          date: date || todayIso(),
+          date: date || todayIsoHK(),
           source,
           lines: validLines,
-          total,
-        };
+        });
 
+        mutationEpoch += 1;
+        set((state) => ({
+          version: res.version,
+          skus: res.skus,
+          counts: res.counts,
+          intakes: [res.intake, ...state.intakes],
+        }));
+
+        return res.intake;
+      },
+
+      createSku: async (input) => {
+        const res = await inventoryRepository.createSku({
+          name: input.name.trim(),
+          category: input.category,
+          unit: input.unit,
+          minQty: round2(input.minQty),
+          yieldStd: round2(input.yieldStd),
+          headCount: input.headCount,
+          unitPrice: Math.max(0, Math.round(input.unitPrice)),
+          initialQty: round2(input.initialQty ?? 0),
+        });
+
+        mutationEpoch += 1;
         set((state) => {
-          const updatedSkus = state.skus.map((sku) => {
-            const matching = validLines.filter((line) => line.skuId === sku.id);
-            if (matching.length === 0) return sku;
-            const addedQty = matching.reduce((acc, line) => acc + line.qty, 0);
-            const latestPrice = matching[matching.length - 1].unitPrice;
-            return {
-              ...sku,
-              theoreticalQty: round2(sku.theoreticalQty + addedQty),
-              unitPrice: latestPrice > 0 ? latestPrice : sku.unitPrice,
-            };
-          });
-
-          const updatedCounts =
+          const nextCounts =
             state.counts.length > 0
               ? [
                   {
                     ...state.counts[0],
-                    items: state.counts[0].items.map((item) => {
-                      const addedQty = validLines
-                        .filter((line) => line.skuId === item.skuId)
-                        .reduce((acc, line) => acc + line.qty, 0);
-                      if (addedQty <= 0) return item;
-                      return {
-                        ...item,
-                        actualQty: round2(item.actualQty + addedQty),
-                      };
-                    }),
+                    items: [
+                      ...state.counts[0].items,
+                      {
+                        skuId: res.sku.id,
+                        actualQty: res.sku.theoreticalQty,
+                      },
+                    ],
                   },
                   ...state.counts.slice(1),
                 ]
               : state.counts;
 
           return {
-            skus: updatedSkus,
-            counts: updatedCounts,
-            intakes: [newIntake, ...state.intakes],
+            version: res.version,
+            skus: [...state.skus, res.sku],
+            counts: nextCounts,
           };
         });
 
-        return newIntake;
+        return res.sku;
       },
 
-      createSku: (input) => {
-        const id = `sku-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-        const created: Sku = {
-          id,
-          name: input.name.trim(),
-          category: input.category,
-          unit: input.unit,
-          unitPrice: Math.max(0, Math.round(input.unitPrice)),
-          theoreticalQty: round2(input.initialQty ?? 0),
-          minQty: round2(input.minQty),
-          yieldStd: round2(input.yieldStd),
-          headCount: input.headCount,
-        };
-
+      startSoak: async (skuId, dryWeight) => {
+        if (!skuId || !Number.isFinite(dryWeight) || dryWeight <= 0) return null;
+        const res = await inventoryRepository.startSoak(skuId, round2(dryWeight));
+        mutationEpoch += 1;
         set((state) => ({
-          skus: [...state.skus, created],
+          version: res.version,
+          soaks: [res.batch, ...state.soaks],
         }));
-
-        return created;
+        return res.batch;
       },
 
-      startSoak: (skuId, dryWeight) => {
-        const sku = get().skus.find((item) => item.id === skuId);
-        if (!sku || !Number.isFinite(dryWeight) || dryWeight <= 0) return null;
-
-        const now = new Date();
-        const mmdd = `${String(now.getMonth() + 1).padStart(2, "0")}${String(
-          now.getDate()
-        ).padStart(2, "0")}`;
-        const existingSameDay = get().soaks.filter((b) =>
-          b.batchNo.startsWith(`${categoryPrefix(sku.category)}-${mmdd}`)
-        ).length;
-        const suffix = existingSameDay > 0 ? `-${existingSameDay + 1}` : "";
-        const batch: SoakBatch = {
-          id: `soak-${Date.now()}`,
-          skuId: sku.id,
-          batchNo: `${categoryPrefix(sku.category)}-${mmdd}${suffix}`,
-          dryWeight: round2(dryWeight),
-          wetWeight: null,
-          startedAt: todayIso(),
-        };
-
+      finishSoak: async (batchId, wetWeight) => {
+        if (!Number.isFinite(wetWeight) || wetWeight <= 0) return false;
+        const res = await inventoryRepository.finishSoak(batchId, round2(wetWeight));
+        mutationEpoch += 1;
         set((state) => ({
-          soaks: [batch, ...state.soaks],
+          version: res.version,
+          soaks: state.soaks.map((b) => (b.id === batchId ? res.batch : b)),
         }));
-
-        return batch;
+        return true;
       },
 
-      finishSoak: (batchId, wetWeight) => {
-        if (!Number.isFinite(wetWeight) || wetWeight <= 0) return;
-        set((state) => ({
-          soaks: state.soaks.map((batch) =>
-            batch.id === batchId
-              ? {
-                  ...batch,
-                  wetWeight: round2(wetWeight),
-                  finishedAt: todayIso(),
-                }
-              : batch
-          ),
-        }));
-      },
-
-      submitStockCount: (items, date) => {
+      submitStockCount: async (items, date) => {
         const sanitized = items
           .filter((item) => Number.isFinite(item.actualQty) && item.actualQty >= 0)
           .map((item) => ({
@@ -217,30 +220,47 @@ export const useInventoryStore = create<InventoryStoreState>()(
             actualQty: round2(item.actualQty),
           }));
 
-        const record: StockCount = {
-          id: `count-${Date.now()}`,
-          date: date || todayIso(),
-          items: sanitized,
-        };
+        const res = await inventoryRepository.submitStockCount(
+          sanitized,
+          date || todayIsoHK()
+        );
 
+        mutationEpoch += 1;
         set((state) => ({
-          counts: [record, ...state.counts],
+          version: res.version,
+          counts: [res.count, ...state.counts],
         }));
 
-        return record;
+        return res.count;
       },
 
-      resetDemoData: () => {
-        const fresh = inventoryRepository.getInitialSnapshot();
-        set({
-          skus: fresh.skus,
-          soaks: fresh.soaks,
-          counts: fresh.counts,
-          intakes: fresh.intakes,
-          monthlyUsage: fresh.monthlyUsage,
-          fallbackNotice: null,
-        });
-        get().showToast("已還原全部示範數據");
+      resetDemoData: async () => {
+        try {
+          const fresh = await inventoryRepository.resetDemoData(get().demoPasscode);
+          mutationEpoch += 1;
+          set({
+            version: fresh.version,
+            skus: fresh.skus,
+            soaks: fresh.soaks,
+            counts: fresh.counts,
+            intakes: fresh.intakes,
+            monthlyUsage: fresh.monthlyUsage,
+            suppliers: fresh.suppliers,
+            fallbackNotice: null,
+          });
+          get().showToast("已還原全部示範數據");
+          return true;
+        } catch (err) {
+          if (err instanceof ApiRequestError && err.status === 401) {
+            set({ passcodeModalOpen: true });
+            get().showToast("請先輸入 Demo 密碼再重設示範數據");
+            return false;
+          }
+          get().showToast(
+            err instanceof Error ? err.message : "重設示範數據失敗，請稍後再試"
+          );
+          return false;
+        }
       },
 
       setDemoPasscode: (passcode) => set({ demoPasscode: passcode.trim() }),
@@ -264,14 +284,15 @@ export const useInventoryStore = create<InventoryStoreState>()(
       setFallbackNotice: (notice) => set({ fallbackNotice: notice }),
     }),
     {
-      name: "farmhouse-inventory-v1",
+      name: "farmhouse-inventory-v2",
       partialize: (state) => ({
+        version: state.version,
         skus: state.skus,
         soaks: state.soaks,
         counts: state.counts,
         intakes: state.intakes,
         monthlyUsage: state.monthlyUsage,
-        demoPasscode: state.demoPasscode,
+        suppliers: state.suppliers,
       }),
     }
   )

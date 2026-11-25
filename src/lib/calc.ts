@@ -143,12 +143,20 @@ export function formatSignedHKD(amount: number): string {
 
 export function formatWeight(qty: number, decimals = 1): string {
   if (!Number.isFinite(qty)) return "0.0";
-  return qty.toFixed(decimals);
+  const rounded2 = Math.round(qty * 100) / 100;
+  const safe = Math.abs(rounded2) < 1e-6 ? 0 : rounded2;
+  if (decimals === 1 && Math.abs(safe * 10 - Math.round(safe * 10)) > 1e-6) {
+    return safe.toFixed(2);
+  }
+  return safe.toFixed(decimals);
 }
 
 export function formatSignedWeight(qty: number, decimals = 1): string {
-  if (!Number.isFinite(qty) || Math.abs(qty) < 1e-6) return "0.0";
-  return qty > 0 ? `+${qty.toFixed(decimals)}` : qty.toFixed(decimals);
+  if (!Number.isFinite(qty)) return "0.0";
+  const rounded2 = Math.round(qty * 100) / 100;
+  if (Math.abs(rounded2) < 1e-6) return "0.0";
+  const formatted = formatWeight(Math.abs(rounded2), decimals);
+  return rounded2 > 0 ? `+${formatted}` : `-${formatted}`;
 }
 
 export function formatPercent(ratio: number, decimals = 1): string {

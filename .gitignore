@@ -1,9 +1,33 @@
+# Dependencies
 node_modules/
+
+# Build & cache outputs
 build/
 dist/
-coverage/
-.DS_Store
-*.log
+dist-ssr/
+.vite/
+*.tsbuildinfo
+
+# Environment & local secrets
 .env*
 !.env.example
-public/assets/aistudio
+
+# Logs & test artifacts
+*.log
+coverage/
+playwright-report/
+test-results/
+
+# Local AI Studio & browser verification artifacts
+.aistudio/
+.playwright-cli/
+public/assets/aistudio/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.local
+*.swp
+*.swo

@@ -71,31 +71,6 @@ export interface MonthlyUsagePoint {
 export const categorySchema = z.enum(CATEGORIES);
 export const unitSchema = z.enum(UNITS);
 
-export const ocrLineSchema = z.object({
-  rawName: z.string().trim().min(1, "品名不可為空"),
-  skuId: z.string().trim().min(1).nullable(),
-  qty: z.number().finite().positive("數量必須大於 0"),
-  unit: z.string().trim().min(1).default("斤"),
-  unitPrice: z.number().finite().nonnegative("單價不可為負數"),
-  confidence: z.number().finite().min(0).max(1),
-});
-
-export const ocrResponseSchema = z.object({
-  supplier: z.string().trim().min(1).default("未知供應商"),
-  invoiceNo: z.string().trim().nullable().optional().transform((v) => v ?? null),
-  date: z
-    .string()
-    .trim()
-    .regex(/^\d{4}-\d{2}-\d{2}$/)
-    .nullable()
-    .optional()
-    .transform((v) => v ?? null),
-  lines: z.array(ocrLineSchema).min(1, "未能識別任何入貨項目"),
-  total: z.number().finite().nonnegative(),
-});
-
-export type OcrResponse = z.infer<typeof ocrResponseSchema>;
-
 export const newSkuInputSchema = z.object({
   name: z.string().trim().min(1, "請輸入品項名稱"),
   category: categorySchema,
@@ -107,15 +82,6 @@ export const newSkuInputSchema = z.object({
 
 export type NewSkuInput = z.infer<typeof newSkuInputSchema>;
 
-export const manualIntakeLineSchema = z.object({
-  skuId: z.string().trim().min(1),
-  rawName: z.string().trim().min(1),
-  category: categorySchema,
-  unit: unitSchema,
-  qty: z.number().finite().positive("入貨數量必須大於 0"),
-  unitPrice: z.number().finite().positive("單價必須大於 0"),
-});
-
 export const chatMessageSchema = z.object({
   role: z.enum(["user", "assistant"]),
   content: z.string().trim().min(1).max(4000),
@@ -123,10 +89,241 @@ export const chatMessageSchema = z.object({
 
 export const chatRequestSchema = z.object({
   messages: z.array(chatMessageSchema).min(1).max(30),
-  context: z.object({
-    skus: z.array(z.any()),
-    soaks: z.array(z.any()),
-    counts: z.array(z.any()),
-    monthlyUsage: z.array(z.any()).optional(),
-  }),
 });
+
+/* -------------------------------------------------------------------------- */
+/* B1 Upgraded Contracts (Aligned with prompts/ocr.md & prompts/chat.md)      */
+/* -------------------------------------------------------------------------- */
+
+export interface InventoryState {
+  version: number;
+  updatedAt: string;
+  skus: Sku[];
+  intakes: Intake[];
+  soaks: SoakBatch[];
+  counts: StockCount[];
+  monthlyUsage: MonthlyUsagePoint[];
+  suppliers: string[];
+}
+
+export const OCR_CATEGORIES = [
+  "abalone",
+  "sea_cucumber",
+  "shark_fin",
+  "fish_maw",
+  "other",
+] as const;
+export type OcrCategory = (typeof OCR_CATEGORIES)[number];
+
+const confidenceScoreSchema = z.number().finite().min(0).max(1);
+
+function isValidIsoDate(val: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  const [y, m, d] = val.split("-").map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  return (
+    dt.getUTCFullYear() === y &&
+    dt.getUTCMonth() === m - 1 &&
+    dt.getUTCDate() === d
+  );
+}
+
+const nullableIsoDateSchema = z
+  .string()
+  .trim()
+  .nullable()
+  .optional()
+  .transform((v) => (v && v.length > 0 ? v : null))
+  .refine((v) => v === null || isValidIsoDate(v), {
+    message: "日期必須為有效 YYYY-MM-DD 格式或 null",
+  });
+
+const nullableTrimmedStringSchema = z
+  .string()
+  .trim()
+  .nullable()
+  .optional()
+  .transform((v) => (v && v.length > 0 ? v : null));
+
+export const ocrRawItemConfidenceSchema = z.object({
+  name: confidenceScoreSchema,
+  qty: confidenceScoreSchema,
+  unit_price: confidenceScoreSchema,
+  subtotal: confidenceScoreSchema,
+});
+
+export const ocrRawItemSchema = z.object({
+  line: z.number().int().positive(),
+  name_raw: z.string().trim().min(1, "原文品名不可為空"),
+  name_normalized: z.string().trim().min(1, "標準化品名不可為空"),
+  category: z.enum(OCR_CATEGORIES),
+  spec: nullableTrimmedStringSchema,
+  qty: z.number().finite().positive().nullable(),
+  unit: nullableTrimmedStringSchema,
+  unit_price: z.number().finite().nonnegative().nullable(),
+  subtotal: z.number().finite().nonnegative().nullable(),
+  confidence: ocrRawItemConfidenceSchema,
+});
+
+export type OcrRawItem = z.infer<typeof ocrRawItemSchema>;
+
+export const ocrRawOutputSchema = z.object({
+  is_invoice: z.boolean(),
+  supplier: z.object({
+    value: nullableTrimmedStringSchema,
+    confidence: confidenceScoreSchema,
+  }),
+  invoice_no: z.object({
+    value: nullableTrimmedStringSchema,
+    confidence: confidenceScoreSchema,
+  }),
+  date: z.object({
+    value: nullableIsoDateSchema,
+    confidence: confidenceScoreSchema,
+  }),
+  items: z.array(ocrRawItemSchema),
+  total: z.object({
+    value: z.number().finite().nonnegative().nullable(),
+    confidence: confidenceScoreSchema,
+  }),
+  checks: z.object({
+    line_math_ok: z.boolean(),
+    sum_matches_total: z.boolean(),
+  }),
+  warnings: z.array(z.string().trim()).default([]),
+});
+
+export type OcrRawOutput = z.infer<typeof ocrRawOutputSchema>;
+
+export interface OcrReviewLine {
+  line: number;
+  skuId: string | null;
+  matchConfidence: number;
+  rawName: string;
+  normalizedName: string;
+  category: Category | null;
+  spec: string | null;
+  rawQty: number | null;
+  rawUnit: string | null;
+  rawUnitPrice: number | null;
+  rawSubtotal: number | null;
+  qty: number | null;
+  unit: string;
+  unitPrice: number | null;
+  subtotal: number | null;
+  unitConverted: boolean;
+  conversionWarning: string | null;
+  fieldConfidence: {
+    name: number;
+    qty: number;
+    unitPrice: number;
+    subtotal: number;
+  };
+  confidence: number;
+  previousUnitPrice: number | null;
+  priceDiffRatio: number | null;
+  isPriceSpike: boolean;
+  lineMathOk: boolean;
+}
+
+export interface OcrReviewPayload {
+  isInvoice: boolean;
+  supplier: string;
+  supplierConfidence: number;
+  invoiceNo: string | null;
+  invoiceNoConfidence: number;
+  date: string | null;
+  dateConfidence: number;
+  lines: OcrReviewLine[];
+  total: number | null;
+  totalConfidence: number;
+  computedTotal: number;
+  checks: {
+    lineMathOk: boolean;
+    sumMatchesTotal: boolean;
+  };
+  warnings: string[];
+}
+
+/* -------------------------------------------------------------------------- */
+/* Dynamic <chart> Block Schema (Aligned with prompts/chat.md)                */
+/* -------------------------------------------------------------------------- */
+
+export const chatChartSeriesSchema = z.object({
+  name: z.string().trim().min(1),
+  data: z.array(z.number().finite()).min(1),
+});
+
+export const chatChartSchema = z
+  .object({
+    type: z.enum(["bar", "line"]),
+    title: z.string().trim().min(1),
+    x: z.array(z.string().trim().min(1)).min(1),
+    series: z.array(chatChartSeriesSchema).min(1).max(4),
+  })
+  .refine(
+    (chart) => chart.series.every((s) => s.data.length === chart.x.length),
+    { message: "圖表每個 series 的數據點數量必須與 x 軸一致" }
+  );
+
+export type ChatChart = z.infer<typeof chatChartSchema>;
+
+/* -------------------------------------------------------------------------- */
+/* Backend Inventory CRUD Request Schemas (Ready for B2)                      */
+/* -------------------------------------------------------------------------- */
+
+export const createSkuRequestSchema = newSkuInputSchema.extend({
+  unitPrice: z.number().finite().nonnegative("單價不可為負數"),
+  initialQty: z.number().finite().nonnegative("初始庫存不可為負數").default(0),
+});
+
+export type CreateSkuRequest = z.infer<typeof createSkuRequestSchema>;
+
+export const createIntakeLineRequestSchema = z.object({
+  skuId: z.string().trim().min(1, "必須對應系統品項"),
+  rawName: z.string().trim().min(1, "品名不可為空"),
+  qty: z.number().finite().positive("數量必須大於 0"),
+  unit: z.string().trim().min(1),
+  unitPrice: z.number().finite().nonnegative("單價不可為負數"),
+  confidence: confidenceScoreSchema.default(1),
+});
+
+export const createIntakeRequestSchema = z.object({
+  supplier: z.string().trim().min(1).default("未知供應商"),
+  invoiceNo: z.string().trim().optional(),
+  date: z
+    .string()
+    .trim()
+    .refine(isValidIsoDate, { message: "入貨日期必須為 YYYY-MM-DD 格式" })
+    .optional(),
+  source: z.enum(["ocr", "manual"]),
+  lines: z.array(createIntakeLineRequestSchema).min(1, "至少需要一項入貨明細"),
+});
+
+export type CreateIntakeRequest = z.infer<typeof createIntakeRequestSchema>;
+
+export const startSoakRequestSchema = z.object({
+  skuId: z.string().trim().min(1, "必須選擇浸發品項"),
+  dryWeight: z.number().finite().positive("乾重必須大於 0"),
+});
+
+export const finishSoakRequestSchema = z.object({
+  wetWeight: z.number().finite().positive("發後重量必須大於 0"),
+});
+
+export const submitStockCountRequestSchema = z.object({
+  date: z
+    .string()
+    .trim()
+    .refine(isValidIsoDate, { message: "盤點日期必須為 YYYY-MM-DD 格式" })
+    .optional(),
+  items: z
+    .array(
+      z.object({
+        skuId: z.string().trim().min(1),
+        actualQty: z.number().finite().nonnegative("實盤數量不可為負數"),
+      })
+    )
+    .min(1, "盤點明細不可為空"),
+});
+

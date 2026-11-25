@@ -5,6 +5,8 @@ import {
   categoryTotals,
   formatHKD,
   formatSignedHKD,
+  formatSignedWeight,
+  formatWeight,
   isLowStock,
   isPriceSpike,
   isYieldAbnormal,
@@ -17,7 +19,7 @@ import {
   varianceValue,
   yieldRate,
 } from "./calc";
-import { ocrResponseSchema, newSkuInputSchema } from "./schemas";
+import { createIntakeRequestSchema, newSkuInputSchema } from "./schemas";
 import type { Sku, SoakBatch, StockCount } from "./schemas";
 
 const sampleSkus: Sku[] = [
@@ -159,11 +161,22 @@ test("HKD formatting outputs zh-HK currency strings with explicit signs", () => 
   assert.match(formatSignedHKD(-2720), /^-.*2,720/);
 });
 
-test("Zod schemas validate valid OCR responses and reject invalid payloads", () => {
-  const valid = ocrResponseSchema.safeParse({
+test("weight formatting keeps 1-decimal alignment and preserves 2nd decimal for HK tael weights", () => {
+  assert.equal(formatWeight(12.5), "12.5");
+  assert.equal(formatWeight(5), "5.0");
+  assert.equal(formatWeight(0.25), "0.25");
+  assert.equal(formatSignedWeight(0.25), "+0.25");
+  assert.equal(formatSignedWeight(-0.25), "-0.25");
+  assert.equal(formatSignedWeight(-0.4), "-0.4");
+  assert.equal(formatSignedWeight(0.001), "0.0");
+});
+
+test("Zod schemas validate valid intake/SKU requests and reject invalid payloads", () => {
+  const valid = createIntakeRequestSchema.safeParse({
     supplier: "永利海味",
     invoiceNo: "INV-001",
     date: "2026-11-19",
+    source: "ocr",
     lines: [
       {
         rawName: "南非乾鮑 20頭",
@@ -174,23 +187,22 @@ test("Zod schemas validate valid OCR responses and reject invalid payloads", () 
         confidence: 0.95,
       },
     ],
-    total: 20400,
   });
   assert.equal(valid.success, true);
 
-  const invalid = ocrResponseSchema.safeParse({
+  const invalid = createIntakeRequestSchema.safeParse({
     supplier: "永利海味",
+    source: "ocr",
     lines: [
       {
         rawName: "南非乾鮑",
-        skuId: null,
+        skuId: "",
         qty: -2,
         unit: "斤",
         unitPrice: 6800,
         confidence: 1.5,
       },
     ],
-    total: 0,
   });
   assert.equal(invalid.success, false);
 

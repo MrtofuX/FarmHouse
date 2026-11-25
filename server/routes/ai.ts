@@ -1,0 +1,120 @@
+import express from "express";
+import multer from "multer";
+import { chatRequestSchema } from "../../src/lib/schemas";
+import {
+  LlmNotConfiguredError,
+  OcrValidationError,
+  runInvoiceOcr,
+  streamInventoryChat,
+} from "../llm";
+import { aiGuard } from "../middleware";
+import type { InventoryRepository } from "../repository";
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 2 * 1024 * 1024 },
+});
+
+export function createAiRouter(repo: InventoryRepository): express.Router {
+  const router = express.Router();
+
+  // POST /api/ocr
+  router.post("/ocr", aiGuard, upload.single("image"), async (req, res) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({ error: "請上載送貨單相片" });
+        return;
+      }
+
+      const mimeType = req.file.mimetype || "image/jpeg";
+      if (!mimeType.startsWith("image/")) {
+        res.status(400).json({ error: "只支援上載圖片檔案" });
+        return;
+      }
+
+      const snapshot = await repo.getSnapshot();
+      const reviewPayload = await runInvoiceOcr({
+        imageBuffer: req.file.buffer,
+        mimeType,
+        skus: snapshot.skus,
+      });
+
+      res.status(200).json(reviewPayload);
+    } catch (error) {
+      if (error instanceof OcrValidationError) {
+        res.status(422).json({ error: error.message });
+        return;
+      }
+      if (error instanceof LlmNotConfiguredError) {
+        res.status(503).json({ error: "AI 服務未配置" });
+        return;
+      }
+      console.error("[/api/ocr] error:", error);
+      res.status(502).json({ error: "送貨單識別失敗，請重試" });
+    }
+  });
+
+  // POST /api/chat (streaming UTF-8 text; supports <chart> blocks per prompts/chat.md)
+  router.post("/chat", aiGuard, async (req, res) => {
+    const parsed = chatRequestSchema.safeParse(req.body);
+    if (!parsed.success) {
+      res.status(400).json({ error: "對話內容格式不正確" });
+      return;
+    }
+
+    try {
+      const state = await repo.getSnapshot();
+
+      res.setHeader("Content-Type", "text/plain; charset=utf-8");
+      res.setHeader("Cache-Control", "no-cache, no-transform");
+      res.setHeader("X-Accel-Buffering", "no");
+
+      const generator = streamInventoryChat({
+        messages: parsed.data.messages,
+        state,
+      });
+
+      let clientClosed = false;
+      const handleClose = () => {
+        clientClosed = true;
+      };
+      res.on("close", handleClose);
+
+      try {
+        let wroteAny = false;
+        for await (const chunk of generator) {
+          if (clientClosed || res.writableEnded) {
+            break;
+          }
+          if (!wroteAny) {
+            res.flushHeaders();
+          }
+          wroteAny = true;
+          res.write(chunk);
+        }
+
+        if (!clientClosed && !res.writableEnded) {
+          if (!wroteAny) {
+            res.write("系統入面暫時冇相關資料。");
+          }
+          res.end();
+        }
+      } finally {
+        res.off("close", handleClose);
+      }
+    } catch (error) {
+      if (res.headersSent) {
+        res.end();
+        return;
+      }
+      if (error instanceof LlmNotConfiguredError) {
+        res.status(503).json({ error: "AI 服務未配置" });
+        return;
+      }
+      console.error("[/api/chat] error:", error);
+      res.status(502).json({ error: "AI 助手暫時未能回應" });
+    }
+  });
+
+  return router;
+}

@@ -4,6 +4,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Legend,
   Line,
   LineChart,
   ResponsiveContainer,
@@ -12,28 +13,116 @@ import {
   YAxis,
 } from "recharts";
 import { CHAT_SUGGESTIONS, streamInventoryChat } from "../../lib/api";
-import { categoryTotals, formatHKD } from "../../lib/calc";
+import { formatHKD } from "../../lib/calc";
+import { parseAssistantChart, toRechartsData } from "../../lib/chart-parser";
+import type { ChatChart } from "../../lib/schemas";
 import { useInventoryStore } from "../../lib/store";
 import { PageHeader } from "../ui/PageHeader";
-
-type ChartHint = "category-bar" | "monthly-line" | null;
 
 interface ChatMessage {
   id: string;
   role: "user" | "assistant";
   content: string;
-  chartHint?: ChartHint;
   isFallback?: boolean;
 }
 
-function detectChartHint(question: string): ChartHint {
-  if (question.includes("花膠") || question.includes("今個月") || question.includes("成本")) {
-    return "monthly-line";
+const BAR_COLORS = ["#253b33", "#ab8c5c", "#57534e", "#991b1b"] as const;
+const LINE_COLORS = ["#991b1b", "#253b33", "#ab8c5c", "#57534e"] as const;
+
+function isCurrencyChart(chart: ChatChart): boolean {
+  const combined = `${chart.title} ${chart.series.map((s) => s.name).join(" ")}`;
+  return /HKD|港幣|金額|總值|成本|差異|單價|\$/i.test(combined);
+}
+
+function formatAxisTick(value: number, currency: boolean): string {
+  const abs = Math.abs(value);
+  const sign = value < 0 ? "-" : "";
+  const prefix = currency ? "$" : "";
+  if (abs >= 1000) {
+    const k = Math.round((abs / 1000) * 10) / 10;
+    return `${sign}${prefix}${k}k`;
   }
-  if (question.includes("鮑魚") || question.includes("庫存") || question.includes("幾多貨")) {
-    return "category-bar";
-  }
-  return null;
+  return `${sign}${prefix}${abs}`;
+}
+
+function formatTooltipNumber(value: number, currency: boolean): string {
+  if (currency) return formatHKD(value);
+  return Number.isInteger(value) ? String(value) : value.toFixed(2);
+}
+
+function DynamicAssistantChart({ chart }: { chart: ChatChart }) {
+  const data = toRechartsData(chart);
+  const currency = isCurrencyChart(chart);
+  const showLegend = chart.series.length > 1;
+
+  return (
+    <div className="mt-4 pt-3 border-t border-stone-200">
+      <div className="text-xs font-medium text-[#ab8c5c] mb-2">{chart.title}</div>
+      <div className="h-48 w-full min-w-[240px]">
+        <ResponsiveContainer width="100%" height="100%">
+          {chart.type === "bar" ? (
+            <BarChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#e7e5e4" vertical={false} />
+              <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#57534e" }} />
+              <YAxis
+                width={52}
+                tick={{ fontSize: 10, fill: "#78716c" }}
+                tickFormatter={(v: number) => formatAxisTick(v, currency)}
+              />
+              <Tooltip
+                formatter={(val, name) => [
+                  formatTooltipNumber(Number(val ?? 0), currency),
+                  String(name ?? ""),
+                ]}
+              />
+              {showLegend && <Legend wrapperStyle={{ fontSize: "11px" }} />}
+              {chart.series.map((s, idx) => (
+                <Bar
+                  key={s.name}
+                  dataKey={s.name}
+                  fill={BAR_COLORS[idx % BAR_COLORS.length]}
+                  radius={[2, 2, 0, 0]}
+                  maxBarSize={36}
+                  isAnimationActive={false}
+                />
+              ))}
+            </BarChart>
+          ) : (
+            <LineChart data={data} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
+              <CartesianGrid strokeDasharray="3 3" stroke="#e7e5e4" vertical={false} />
+              <XAxis dataKey="label" tick={{ fontSize: 11, fill: "#57534e" }} />
+              <YAxis
+                width={52}
+                tick={{ fontSize: 10, fill: "#78716c" }}
+                tickFormatter={(v: number) => formatAxisTick(v, currency)}
+              />
+              <Tooltip
+                formatter={(val, name) => [
+                  formatTooltipNumber(Number(val ?? 0), currency),
+                  String(name ?? ""),
+                ]}
+              />
+              {showLegend && <Legend wrapperStyle={{ fontSize: "11px" }} />}
+              {chart.series.map((s, idx) => {
+                const color = LINE_COLORS[idx % LINE_COLORS.length];
+                return (
+                  <Line
+                    key={s.name}
+                    type="monotone"
+                    dataKey={s.name}
+                    stroke={color}
+                    strokeWidth={2}
+                    dot={{ r: 3, fill: color, strokeWidth: 0 }}
+                    isAnimationActive={false}
+                  />
+                );
+              })}
+            </LineChart>
+          )}
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
 }
 
 export function AssistantPage() {
@@ -62,8 +151,6 @@ export function AssistantPage() {
     bottomRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, isStreaming]);
 
-  const catData = categoryTotals(skus);
-
   const sendMessage = async (rawText: string) => {
     const trimmed = rawText.trim();
     if (!trimmed || isStreaming) return;
@@ -75,19 +162,27 @@ export function AssistantPage() {
     };
 
     const assistantId = `asst-${Date.now() + 1}`;
-    const chartHint = detectChartHint(trimmed);
 
     const historyForApi = [
       ...messages
         .filter((m) => m.id !== "welcome")
-        .map((m) => ({ role: m.role, content: m.content })),
-      { role: "user" as const, content: trimmed },
-    ];
+        .map((m) => {
+          const text =
+            m.role === "assistant"
+              ? parseAssistantChart(m.content).text || m.content
+              : m.content;
+          return {
+            role: m.role,
+            content: text.slice(0, 3800),
+          };
+        }),
+      { role: "user" as const, content: trimmed.slice(0, 3800) },
+    ].slice(-20);
 
     setMessages((prev) => [
       ...prev,
       userMsg,
-      { id: assistantId, role: "assistant", content: "", chartHint },
+      { id: assistantId, role: "assistant", content: "" },
     ]);
     setInputText("");
     setIsStreaming(true);
@@ -106,7 +201,10 @@ export function AssistantPage() {
     setIsStreaming(false);
 
     if (!outcome.ok) {
-      setMessages((prev) => prev.filter((m) => m.id !== assistantId));
+      setMessages((prev) =>
+        prev.filter((m) => m.id !== assistantId && m.id !== userMsg.id)
+      );
+      setInputText(trimmed);
       setPasscodeModalOpen(true);
       return;
     }
@@ -145,12 +243,11 @@ export function AssistantPage() {
       />
 
       {/* Conversation Thread */}
-      <div
-        aria-live="polite"
-        className="flex-1 py-5 space-y-4 overflow-y-auto"
-      >
+      <div aria-live="polite" className="flex-1 py-5 space-y-4 overflow-y-auto">
         {messages.map((msg) => {
           const isUser = msg.role === "user";
+          const parsed = isUser ? null : parseAssistantChart(msg.content);
+
           return (
             <div
               key={msg.id}
@@ -170,68 +267,19 @@ export function AssistantPage() {
                   </div>
                 ) : (
                   <div className="whitespace-pre-wrap break-words tabular-nums">
-                    {msg.content}
+                    {isUser ? msg.content : parsed?.text}
                   </div>
                 )}
 
-                {/* Optional Inline Mini-Chart */}
-                {!isUser && msg.content && msg.chartHint === "category-bar" && (
-                  <div className="mt-4 pt-3 border-t border-stone-200">
-                    <div className="text-xs text-[#ab8c5c] mb-2">
-                      現時各類庫存總值（HKD）
-                    </div>
-                    <div className="h-44 w-full min-w-[240px]">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <BarChart data={catData} margin={{ top: 4, right: 8, left: 0, bottom: 0 }}>
-                          <CartesianGrid strokeDasharray="3 3" stroke="#e7e5e4" vertical={false} />
-                          <XAxis dataKey="category" tick={{ fontSize: 11, fill: "#57534e" }} />
-                          <YAxis
-                            width={48}
-                            tick={{ fontSize: 10, fill: "#78716c" }}
-                            tickFormatter={(v: number) => `$${Math.round(v / 1000)}k`}
-                          />
-                          <Tooltip
-                            formatter={(v) => [formatHKD(Number(v ?? 0)), "庫存總值"]}
-                          />
-                          <Bar dataKey="value" fill="#253b33" radius={[2, 2, 0, 0]} maxBarSize={36} />
-                        </BarChart>
-                      </ResponsiveContainer>
-                    </div>
+                {!isUser && parsed?.isChartPending && (
+                  <div className="mt-3 pt-2.5 border-t border-stone-200 flex items-center gap-2 text-xs text-stone-500">
+                    <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+                    <span>正在繪製圖表…</span>
                   </div>
                 )}
 
-                {!isUser && msg.content && msg.chartHint === "monthly-line" && (
-                  <div className="mt-4 pt-3 border-t border-stone-200">
-                    <div className="text-xs text-[#ab8c5c] mb-2">
-                      近六個月用量成本走勢（HKD）
-                    </div>
-                    <div className="h-44 w-full min-w-[240px]">
-                      <ResponsiveContainer width="100%" height="100%">
-                        <LineChart
-                          data={monthlyUsage}
-                          margin={{ top: 4, right: 8, left: 0, bottom: 0 }}
-                        >
-                          <CartesianGrid strokeDasharray="3 3" stroke="#e7e5e4" vertical={false} />
-                          <XAxis dataKey="month" tick={{ fontSize: 11, fill: "#57534e" }} />
-                          <YAxis
-                            width={48}
-                            tick={{ fontSize: 10, fill: "#78716c" }}
-                            tickFormatter={(v: number) => `$${Math.round(v / 1000)}k`}
-                          />
-                          <Tooltip
-                            formatter={(v) => [formatHKD(Number(v ?? 0)), "月用量成本"]}
-                          />
-                          <Line
-                            type="monotone"
-                            dataKey="cost"
-                            stroke="#991b1b"
-                            strokeWidth={2}
-                            dot={{ r: 3, fill: "#991b1b", strokeWidth: 0 }}
-                          />
-                        </LineChart>
-                      </ResponsiveContainer>
-                    </div>
-                  </div>
+                {!isUser && parsed?.chart && (
+                  <DynamicAssistantChart chart={parsed.chart} />
                 )}
 
                 {!isUser && msg.isFallback && (

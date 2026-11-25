@@ -1,32 +1,112 @@
 {
+  "isInvoice": true,
   "supplier": "永利海味批發（示範）",
-  "invoiceNo": "INV-20261119-08",
-  "date": "2026-11-19",
+  "supplierConfidence": 0.96,
+  "invoiceNo": "INV-20261124-08",
+  "invoiceNoConfidence": 0.94,
+  "date": "2026-11-24",
+  "dateConfidence": 0.98,
   "lines": [
     {
-      "rawName": "南非吉品乾鮑 20頭",
+      "line": 1,
       "skuId": "abalone-sa-20",
-      "qty": 3.0,
+      "matchConfidence": 1,
+      "rawName": "南非鮑 20頭",
+      "normalizedName": "南非乾鮑",
+      "category": "鮑魚",
+      "spec": "20頭",
+      "rawQty": 2,
+      "rawUnit": "斤",
+      "rawUnitPrice": 6800,
+      "rawSubtotal": 13600,
+      "qty": 2,
       "unit": "斤",
       "unitPrice": 6800,
-      "confidence": 0.96
+      "subtotal": 13600,
+      "unitConverted": false,
+      "conversionWarning": null,
+      "fieldConfidence": {
+        "name": 0.96,
+        "qty": 0.97,
+        "unitPrice": 0.95,
+        "subtotal": 0.96
+      },
+      "confidence": 0.95,
+      "previousUnitPrice": 6800,
+      "priceDiffRatio": 0,
+      "isPriceSpike": false,
+      "lineMathOk": true
     },
     {
-      "rawName": "巴西頂級鱈魚膠",
+      "line": 2,
       "skuId": "maw-brazil-cod",
-      "qty": 2.5,
+      "matchConfidence": 0.92,
+      "rawName": "巴西頂級鱈魚膠",
+      "normalizedName": "巴西鱈魚膠",
+      "category": "花膠",
+      "spec": null,
+      "rawQty": 8,
+      "rawUnit": "両",
+      "rawUnitPrice": 250,
+      "rawSubtotal": 2000,
+      "qty": 0.5,
       "unit": "斤",
-      "unitPrice": 3920,
-      "confidence": 0.71
+      "unitPrice": 4000,
+      "subtotal": 2000,
+      "unitConverted": true,
+      "conversionWarning": null,
+      "fieldConfidence": {
+        "name": 0.91,
+        "qty": 0.86,
+        "unitPrice": 0.71,
+        "subtotal": 0.82
+      },
+      "confidence": 0.71,
+      "previousUnitPrice": 3800,
+      "priceDiffRatio": 0.0526,
+      "isPriceSpike": true,
+      "lineMathOk": true
     },
     {
-      "rawName": "日本宗谷元貝 M級（手寫補單）",
+      "line": 3,
       "skuId": null,
+      "matchConfidence": 0.25,
+      "rawName": "日本宗谷元貝 M級（手寫補單）",
+      "normalizedName": "日本宗谷元貝",
+      "category": null,
+      "spec": "M級",
+      "rawQty": 1.5,
+      "rawUnit": "斤",
+      "rawUnitPrice": 1480,
+      "rawSubtotal": 2220,
       "qty": 1.5,
       "unit": "斤",
       "unitPrice": 1480,
-      "confidence": 0.64
+      "subtotal": 2220,
+      "unitConverted": false,
+      "conversionWarning": null,
+      "fieldConfidence": {
+        "name": 0.64,
+        "qty": 0.88,
+        "unitPrice": 0.76,
+        "subtotal": 0.78
+      },
+      "confidence": 0.64,
+      "previousUnitPrice": null,
+      "priceDiffRatio": null,
+      "isPriceSpike": false,
+      "lineMathOk": true
     }
   ],
-  "total": 32420
+  "total": 17820,
+  "totalConfidence": 0.92,
+  "computedTotal": 17820,
+  "checks": {
+    "lineMathOk": true,
+    "sumMatchesTotal": true
+  },
+  "warnings": [
+    "第2行「巴西頂級鱈魚膠」單據單位為「両」，已自動按 1斤 = 16兩 換算為斤（8両 → 0.5斤）",
+    "第3行手寫補單未自動對應系統品項，請從下拉選單確認或移除"
+  ]
 }
