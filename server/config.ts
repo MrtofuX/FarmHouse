@@ -1,14 +1,16 @@
 export interface ServerConfig {
   port: number;
-  geminiApiKey: string;
+  arkApiKey: string;
+  arkModel: string;
+  arkBaseUrl: string;
   demoPasscode: string;
   rateLimitPerSession: number;
   rateWindowMs: number;
-  llmModelVision: string;
-  llmModelChat: string;
 }
 
-const DEFAULT_MODEL = "gemini-4-hydrogen";
+export const DEFAULT_ARK_BASE_URL =
+  "https://ark.ap-southeast.bytepluses.com/api/v3/chat/completions";
+
 const ONE_HOUR_MS = 60 * 60 * 1000;
 
 export function getServerConfig(): ServerConfig {
@@ -17,16 +19,22 @@ export function getServerConfig(): ServerConfig {
 
   return {
     port: Number.isFinite(port) && port > 0 ? port : 3000,
-    geminiApiKey: (process.env.GEMINI_API_KEY ?? "").trim(),
+    arkApiKey: (process.env.ARK_API_KEY ?? "").trim(),
+    arkModel: (process.env.ARK_MODEL ?? "").trim(),
+    arkBaseUrl: (process.env.ARK_BASE_URL ?? "").trim() || DEFAULT_ARK_BASE_URL,
     demoPasscode: (process.env.DEMO_PASSCODE ?? "").trim(),
-    rateLimitPerSession: Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.floor(rawLimit) : 30,
+    rateLimitPerSession:
+      Number.isFinite(rawLimit) && rawLimit >= 1 ? Math.floor(rawLimit) : 30,
     rateWindowMs: ONE_HOUR_MS,
-    llmModelVision: (process.env.LLM_MODEL_VISION ?? "").trim() || DEFAULT_MODEL,
-    llmModelChat: (process.env.LLM_MODEL_CHAT ?? "").trim() || DEFAULT_MODEL,
   };
 }
 
 export function isLlmConfigured(): boolean {
-  const key = getServerConfig().geminiApiKey;
-  return Boolean(key) && key !== "MY_GEMINI_API_KEY";
+  const { arkApiKey, arkModel } = getServerConfig();
+  return (
+    Boolean(arkApiKey) &&
+    arkApiKey !== "MY_ARK_API_KEY" &&
+    Boolean(arkModel) &&
+    arkModel !== "MY_ARK_MODEL"
+  );
 }

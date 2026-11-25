@@ -32,15 +32,33 @@ export function createAiRouter(repo: InventoryRepository): express.Router {
         return;
       }
 
-      const snapshot = await repo.getSnapshot();
-      const reviewPayload = await runInvoiceOcr({
-        imageBuffer: req.file.buffer,
-        mimeType,
-        skus: snapshot.skus,
-      });
+      const abortController = new AbortController();
+      const handleClose = () => {
+        if (!res.writableEnded) {
+          abortController.abort();
+        }
+      };
+      res.on("close", handleClose);
 
-      res.status(200).json(reviewPayload);
+      try {
+        const snapshot = await repo.getSnapshot();
+        const reviewPayload = await runInvoiceOcr({
+          imageBuffer: req.file.buffer,
+          mimeType,
+          skus: snapshot.skus,
+          signal: abortController.signal,
+        });
+
+        if (!res.writableEnded) {
+          res.status(200).json(reviewPayload);
+        }
+      } finally {
+        res.off("close", handleClose);
+      }
     } catch (error) {
+      if (res.writableEnded || (error instanceof Error && error.name === "AbortError")) {
+        return;
+      }
       if (error instanceof OcrValidationError) {
         res.status(422).json({ error: error.message });
         return;
@@ -69,16 +87,21 @@ export function createAiRouter(repo: InventoryRepository): express.Router {
       res.setHeader("Cache-Control", "no-cache, no-transform");
       res.setHeader("X-Accel-Buffering", "no");
 
+      const abortController = new AbortController();
+      let clientClosed = false;
+      const handleClose = () => {
+        if (!res.writableEnded) {
+          clientClosed = true;
+          abortController.abort();
+        }
+      };
+      res.on("close", handleClose);
+
       const generator = streamInventoryChat({
         messages: parsed.data.messages,
         state,
+        signal: abortController.signal,
       });
-
-      let clientClosed = false;
-      const handleClose = () => {
-        clientClosed = true;
-      };
-      res.on("close", handleClose);
 
       try {
         let wroteAny = false;
@@ -103,6 +126,9 @@ export function createAiRouter(repo: InventoryRepository): express.Router {
         res.off("close", handleClose);
       }
     } catch (error) {
+      if (res.writableEnded || (error instanceof Error && error.name === "AbortError")) {
+        return;
+      }
       if (res.headersSent) {
         res.end();
         return;
