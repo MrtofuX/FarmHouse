@@ -5,10 +5,10 @@ import {
   finishSoakRequestSchema,
   startSoakRequestSchema,
   submitStockCountRequestSchema,
-} from "../../src/lib/schemas";
-import { isLlmConfigured } from "../config";
-import { demoPasscodeGuard } from "../middleware";
-import type { InventoryRepository } from "../repository";
+} from "../../src/lib/schemas.js";
+import { isLlmConfigured } from "../config.js";
+import { demoPasscodeGuard } from "../middleware.js";
+import type { InventoryRepository } from "../repository.js";
 
 function formatZodError(issues: { message: string }[]): string {
   return issues[0]?.message || "輸入資料格式不正確";

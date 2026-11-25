@@ -1,5 +1,5 @@
-import { CATEGORIES } from "./schemas";
-import type { Category, Sku, SoakBatch, StockCount } from "./schemas";
+import { CATEGORIES } from "./schemas.js";
+import type { Category, Sku, SoakBatch, StockCount } from "./schemas.js";
 
 /** Yield abnormality threshold: below 90% of standard yield multiplier (demo assumption). */
 export const YIELD_ABNORMAL_RATIO = 0.9;

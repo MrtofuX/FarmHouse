@@ -5,11 +5,11 @@ import type {
   InventoryState,
   OcrReviewPayload,
   Sku,
-} from "../src/lib/schemas";
-import { getServerConfig, isLlmConfigured } from "./config";
-import { renderChatSystemPrompt } from "./context-builder";
-import { mapOcrRawToReview } from "./ocr-mapper";
-import { todayIsoHK } from "./repository";
+} from "../src/lib/schemas.js";
+import { getServerConfig, isLlmConfigured } from "./config.js";
+import { renderChatSystemPrompt } from "./context-builder.js";
+import { mapOcrRawToReview } from "./ocr-mapper.js";
+import { todayIsoHK } from "./repository.js";
 
 export class LlmNotConfiguredError extends Error {
   constructor(message: string) {

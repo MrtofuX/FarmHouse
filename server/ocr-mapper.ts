@@ -1,5 +1,5 @@
-import { isPriceSpike, priceChange, round2 } from "../src/lib/calc";
-import { ocrRawOutputSchema } from "../src/lib/schemas";
+import { isPriceSpike, priceChange, round2 } from "../src/lib/calc.js";
+import { ocrRawOutputSchema } from "../src/lib/schemas.js";
 import type {
   Category,
   OcrCategory,
@@ -8,8 +8,8 @@ import type {
   OcrReviewLine,
   OcrReviewPayload,
   Sku,
-} from "../src/lib/schemas";
-import { convertQuantityAndPrice, normalizeUnit } from "./units";
+} from "../src/lib/schemas.js";
+import { convertQuantityAndPrice, normalizeUnit } from "./units.js";
 
 const OCR_CATEGORY_TO_SYSTEM: Record<OcrCategory, Category | null> = {
   abalone: "鮑魚",

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type express from "express";
-import { getServerConfig } from "./config";
+import { getServerConfig } from "./config.js";
 
 export class DomainNotFoundError extends Error {
   constructor(message: string) {

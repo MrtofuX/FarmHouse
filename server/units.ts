@@ -1,4 +1,4 @@
-import type { Unit } from "../src/lib/schemas";
+import type { Unit } from "../src/lib/schemas.js";
 
 /**
  * Hong Kong dried seafood weight conversion table (per prompts/ocr.md):

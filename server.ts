@@ -2,8 +2,8 @@ import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
-import { createApiApp } from "./server/app.ts";
-import { getServerConfig } from "./server/config.ts";
+import { createApiApp } from "./server/app.js";
+import { getServerConfig } from "./server/config.js";
 
 async function startServer() {
   const { port } = getServerConfig();

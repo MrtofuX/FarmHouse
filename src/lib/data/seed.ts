@@ -1,4 +1,4 @@
-import type { Intake, MonthlyUsagePoint, Sku, SoakBatch, StockCount } from "../schemas";
+import type { Intake, MonthlyUsagePoint, Sku, SoakBatch, StockCount } from "../schemas.js";
 
 /**
  * 農圃飯店 FARM HOUSE RESTAURANT — 示範數據（假設值）

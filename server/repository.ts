@@ -3,7 +3,7 @@ import {
   round2,
   totalVarianceValue,
   yieldRate,
-} from "../src/lib/calc";
+} from "../src/lib/calc.js";
 import {
   DEMO_SUPPLIERS,
   SEED_COUNTS,
@@ -11,8 +11,8 @@ import {
   SEED_MONTHLY_USAGE,
   SEED_SKUS,
   SEED_SOAKS,
-} from "../src/lib/data/seed";
-import { todayIsoHK } from "../src/lib/date";
+} from "../src/lib/data/seed.js";
+import { todayIsoHK } from "../src/lib/date.js";
 import type {
   Category,
   CreateIntakeRequest,
@@ -24,8 +24,8 @@ import type {
   SoakBatch,
   StockCount,
   StockCountItem,
-} from "../src/lib/schemas";
-import { DomainNotFoundError, DomainValidationError } from "./middleware";
+} from "../src/lib/schemas.js";
+import { DomainNotFoundError, DomainValidationError } from "./middleware.js";
 
 export interface FinishSoakResult {
   batch: SoakBatch;

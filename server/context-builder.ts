@@ -11,8 +11,8 @@ import {
   varianceQty,
   varianceValue,
   yieldRate,
-} from "../src/lib/calc";
-import type { InventoryState } from "../src/lib/schemas";
+} from "../src/lib/calc.js";
+import type { InventoryState } from "../src/lib/schemas.js";
 
 export interface ChatContextDocument {
   note: string;
