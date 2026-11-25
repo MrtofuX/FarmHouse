@@ -180,12 +180,33 @@ export class InMemorySeedRepository implements InventoryRepository {
   async addIntake(
     input: CreateIntakeRequest
   ): Promise<{ intake: Intake; state: InventoryState }> {
-    // 1. Validate all referenced SKUs exist before mutating any state (atomic)
+    // 1. Validate all referenced SKUs exist (or carry a valid skuSnapshot for serverless cold-start recovery) before mutating any state (atomic)
     const skuMap = new Map(this.state.skus.map((s) => [s.id, s]));
+    const restoredSkus = new Map<string, Sku>();
     for (const line of input.lines) {
-      if (!skuMap.has(line.skuId)) {
+      if (skuMap.has(line.skuId) || restoredSkus.has(line.skuId)) {
+        continue;
+      }
+      if (!line.skuSnapshot) {
         throw new DomainNotFoundError(`找不到系統品項：${line.skuId}`);
       }
+      const restored: Sku = {
+        id: line.skuId,
+        name: line.skuSnapshot.name.trim(),
+        category: line.skuSnapshot.category,
+        unit: line.skuSnapshot.unit,
+        unitPrice: Math.max(0, Math.round(line.skuSnapshot.unitPrice)),
+        theoreticalQty: round2(line.skuSnapshot.initialQty ?? 0),
+        minQty: round2(line.skuSnapshot.minQty),
+        yieldStd: round2(line.skuSnapshot.yieldStd),
+        headCount: line.skuSnapshot.headCount,
+      };
+      restoredSkus.set(restored.id, restored);
+    }
+
+    for (const restored of restoredSkus.values()) {
+      this.state.skus.push(restored);
+      skuMap.set(restored.id, restored);
     }
 
     const normalizedLines = input.lines.map((line) => ({

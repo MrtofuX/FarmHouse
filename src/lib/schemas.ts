@@ -286,6 +286,7 @@ export const createIntakeLineRequestSchema = z.object({
   unit: z.string().trim().min(1),
   unitPrice: z.number().finite().nonnegative("單價不可為負數"),
   confidence: confidenceScoreSchema.default(1),
+  skuSnapshot: createSkuRequestSchema.optional(),
 });
 
 export const createIntakeRequestSchema = z.object({

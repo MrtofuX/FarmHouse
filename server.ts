@@ -2,28 +2,12 @@ import "dotenv/config";
 import fs from "node:fs";
 import path from "node:path";
 import express from "express";
+import { createApiApp } from "./server/app.ts";
 import { getServerConfig } from "./server/config.ts";
-import { apiErrorHandler } from "./server/middleware.ts";
-import { inventoryRepository } from "./server/repository.ts";
-import { createAiRouter } from "./server/routes/ai.ts";
-import { createInventoryRouter } from "./server/routes/inventory.ts";
 
 async function startServer() {
   const { port } = getServerConfig();
-  const app = express();
-  app.use(express.json({ limit: "2mb" }));
-
-  // Mount domain & AI API routers
-  app.use("/api", createInventoryRouter(inventoryRepository));
-  app.use("/api", createAiRouter(inventoryRepository));
-
-  // Unknown /api/* routes return JSON 404 instead of SPA index.html
-  app.use("/api", (_req, res) => {
-    res.status(404).json({ error: "找不到 API 路徑" });
-  });
-
-  // Unified API error handler (400 JSON/validation, 404 not found, 413 upload size, 500 fallback)
-  app.use(apiErrorHandler);
+  const app = createApiApp();
 
   // Dev Vite middleware vs Production static bundle
   if (process.env.NODE_ENV !== "production") {

@@ -117,18 +117,36 @@ export const useInventoryStore = create<InventoryStoreState>()(
       },
 
       addIntake: async ({ supplier, invoiceNo, date, source, lines }) => {
+        const skuById = new Map(get().skus.map((s) => [s.id, s]));
         const validLines = lines
           .filter((l): l is IntakeLine & { skuId: string } =>
             Boolean(l.skuId && l.qty > 0 && l.unitPrice >= 0)
           )
-          .map((l) => ({
-            skuId: l.skuId,
-            rawName: l.rawName,
-            qty: round2(l.qty),
-            unit: l.unit,
-            unitPrice: Math.round(l.unitPrice),
-            confidence: l.confidence,
-          }));
+          .map((l) => {
+            const matchedSku = skuById.get(l.skuId);
+            return {
+              skuId: l.skuId,
+              rawName: l.rawName,
+              qty: round2(l.qty),
+              unit: l.unit,
+              unitPrice: Math.round(l.unitPrice),
+              confidence: l.confidence,
+              ...(matchedSku
+                ? {
+                    skuSnapshot: {
+                      name: matchedSku.name,
+                      category: matchedSku.category,
+                      unit: matchedSku.unit,
+                      minQty: matchedSku.minQty,
+                      yieldStd: matchedSku.yieldStd,
+                      headCount: matchedSku.headCount,
+                      unitPrice: matchedSku.unitPrice,
+                      initialQty: 0,
+                    },
+                  }
+                : {}),
+            };
+          });
 
         const res = await inventoryRepository.addIntake({
           supplier: supplier.trim() || "未知供應商",

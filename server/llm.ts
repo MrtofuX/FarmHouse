@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 import type {
   InventoryState,
@@ -40,9 +41,19 @@ function createGeminiClient(): GoogleGenAI {
   });
 }
 
+const MODULE_DIR = path.dirname(fileURLToPath(import.meta.url));
+
 function readPromptFile(relativePath: string): string {
-  const fullPath = path.resolve(process.cwd(), relativePath);
-  return fs.readFileSync(fullPath, "utf-8");
+  const candidates = [
+    path.resolve(process.cwd(), relativePath),
+    path.resolve(MODULE_DIR, "..", relativePath),
+  ];
+  for (const candidate of candidates) {
+    if (fs.existsSync(candidate)) {
+      return fs.readFileSync(candidate, "utf-8");
+    }
+  }
+  throw new Error(`Prompt file not found: ${relativePath}`);
 }
 
 const OCR_GEMINI_RESPONSE_SCHEMA = {

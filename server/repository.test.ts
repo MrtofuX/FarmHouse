@@ -125,6 +125,44 @@ test("addIntake atomically updates stock, price, and physical count baseline wit
   );
 });
 
+test("addIntake recovers newly created SKU via skuSnapshot after serverless cold start", async () => {
+  const coldRepo = new InMemorySeedRepository();
+  const { intake, state } = await coldRepo.addIntake({
+    supplier: "永利海味批發（示範）",
+    date: "2026-11-24",
+    source: "manual",
+    lines: [
+      {
+        skuId: "sku-cold-start-001",
+        rawName: "日本網鮑 15頭",
+        qty: 2.5,
+        unit: "斤",
+        unitPrice: 12000,
+        confidence: 1,
+        skuSnapshot: {
+          name: "日本網鮑 15頭",
+          category: "鮑魚",
+          unit: "斤",
+          minQty: 3,
+          yieldStd: 2.4,
+          unitPrice: 12000,
+          initialQty: 0,
+        },
+      },
+    ],
+  });
+
+  assert.equal(intake.total, 30000);
+  const restored = state.skus.find((s) => s.id === "sku-cold-start-001");
+  assert.ok(restored);
+  assert.equal(restored.theoreticalQty, 2.5);
+  const countEntry = state.counts[0].items.find(
+    (i) => i.skuId === "sku-cold-start-001"
+  );
+  assert.ok(countEntry);
+  assert.equal(countEntry.actualQty, 2.5);
+});
+
 test("startSoak and finishSoak generate unique batch numbers and detect abnormal yield", async () => {
   const repo = new InMemorySeedRepository();
 
