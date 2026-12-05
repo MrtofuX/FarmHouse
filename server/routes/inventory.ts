@@ -7,7 +7,11 @@ import {
   submitStockCountRequestSchema,
 } from "../../src/lib/schemas.js";
 import { isLlmConfigured } from "../config.js";
-import { demoPasscodeGuard } from "../middleware.js";
+import {
+  requireAuth,
+  requireRole,
+  verifyCsrfRequest,
+} from "../middleware.js";
 import type { InventoryRepository } from "../repository.js";
 
 function formatZodError(issues: { message: string }[]): string {
@@ -33,7 +37,7 @@ export function createInventoryRouter(repo: InventoryRepository): express.Router
   });
 
   // GET /api/inventory?sinceVersion=N
-  router.get("/inventory", async (req, res, next) => {
+  router.get("/inventory", requireAuth, async (req, res, next) => {
     try {
       const sinceRaw = req.query.sinceVersion;
       if (typeof sinceRaw === "string" && sinceRaw.trim() !== "") {
@@ -53,7 +57,7 @@ export function createInventoryRouter(repo: InventoryRepository): express.Router
   });
 
   // POST /api/skus
-  router.post("/skus", async (req, res, next) => {
+  router.post("/skus", requireAuth, verifyCsrfRequest, async (req, res, next) => {
     const parsed = createSkuRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: formatZodError(parsed.error.issues) });
@@ -69,7 +73,7 @@ export function createInventoryRouter(repo: InventoryRepository): express.Router
   });
 
   // POST /api/intakes
-  router.post("/intakes", async (req, res, next) => {
+  router.post("/intakes", requireAuth, verifyCsrfRequest, async (req, res, next) => {
     const parsed = createIntakeRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: formatZodError(parsed.error.issues) });
@@ -90,7 +94,7 @@ export function createInventoryRouter(repo: InventoryRepository): express.Router
   });
 
   // POST /api/soaks
-  router.post("/soaks", async (req, res, next) => {
+  router.post("/soaks", requireAuth, verifyCsrfRequest, async (req, res, next) => {
     const parsed = startSoakRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: formatZodError(parsed.error.issues) });
@@ -106,7 +110,11 @@ export function createInventoryRouter(repo: InventoryRepository): express.Router
   });
 
   // PATCH /api/soaks/:id
-  router.patch("/soaks/:id", async (req, res, next) => {
+  router.patch(
+    "/soaks/:id",
+    requireAuth,
+    verifyCsrfRequest,
+    async (req, res, next) => {
     const batchId = String(req.params.id ?? "").trim();
     if (!batchId) {
       res.status(400).json({ error: "缺少浸發批次編號" });
@@ -128,7 +136,7 @@ export function createInventoryRouter(repo: InventoryRepository): express.Router
   });
 
   // POST /api/counts
-  router.post("/counts", async (req, res, next) => {
+  router.post("/counts", requireAuth, verifyCsrfRequest, async (req, res, next) => {
     const parsed = submitStockCountRequestSchema.safeParse(req.body);
     if (!parsed.success) {
       res.status(400).json({ error: formatZodError(parsed.error.issues) });
@@ -143,8 +151,13 @@ export function createInventoryRouter(repo: InventoryRepository): express.Router
     }
   });
 
-  // POST /api/demo/reset
-  router.post("/demo/reset", demoPasscodeGuard, async (_req, res, next) => {
+  // POST /api/demo/reset (manager role only)
+  router.post(
+    "/demo/reset",
+    requireAuth,
+    verifyCsrfRequest,
+    requireRole("manager"),
+    async (_req, res, next) => {
     try {
       const snapshot = await repo.resetDemoData();
       res.status(200).json(snapshot);

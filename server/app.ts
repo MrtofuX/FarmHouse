@@ -2,6 +2,7 @@ import express from "express";
 import { apiErrorHandler } from "./middleware.js";
 import { inventoryRepository, type InventoryRepository } from "./repository.js";
 import { createAiRouter } from "./routes/ai.js";
+import { createAuthRouter } from "./routes/auth.js";
 import { createInventoryRouter } from "./routes/inventory.js";
 
 /**
@@ -22,7 +23,8 @@ export function createApiApp(
     next();
   });
 
-  // Mount domain & AI API routers
+  // Mount staff authentication, domain, and AI API routers
+  app.use("/api/auth", createAuthRouter());
   app.use("/api", createInventoryRouter(repo));
   app.use("/api", createAiRouter(repo));
 

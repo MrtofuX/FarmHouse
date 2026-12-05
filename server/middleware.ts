@@ -1,5 +1,10 @@
-import crypto from "node:crypto";
 import type express from "express";
+import type { AuthUser, StaffRole } from "../src/lib/schemas.js";
+import {
+  parseCookieHeader,
+  SESSION_COOKIE_NAME,
+  verifySessionToken,
+} from "./auth.js";
 import { getServerConfig } from "./config.js";
 
 export class DomainNotFoundError extends Error {
@@ -16,33 +21,94 @@ export class DomainValidationError extends Error {
   }
 }
 
-function sha256Digest(value: string): Buffer {
-  return crypto.createHash("sha256").update(value, "utf8").digest();
+export function getAuthenticatedUser(req: express.Request): AuthUser | null {
+  const cookies = parseCookieHeader(req.headers.cookie);
+  const rawToken = cookies[SESSION_COOKIE_NAME];
+  if (!rawToken) return null;
+  return verifySessionToken(rawToken);
 }
 
 /**
- * Constant-time demo passcode check.
- * When DEMO_PASSCODE env var is empty/unset, open demo access is allowed.
+ * Enforces an active, server-verified staff session cookie on protected routes.
  */
-export function verifyDemoPasscode(req: express.Request): boolean {
-  const required = getServerConfig().demoPasscode;
-  if (!required) return true;
-  const provided = String(req.header("x-demo-passcode") ?? "").trim();
-  if (!provided) return false;
-  return crypto.timingSafeEqual(sha256Digest(provided), sha256Digest(required));
-}
-
-export const demoPasscodeGuard: express.RequestHandler = (req, res, next) => {
-  if (!verifyDemoPasscode(req)) {
-    res.status(401).json({ error: "Demo 密碼不正確" });
+export const requireAuth: express.RequestHandler = (req, res, next) => {
+  const user = getAuthenticatedUser(req);
+  if (!user) {
+    res.status(401).json({ error: "請先登入系統" });
     return;
   }
+  res.locals.user = user;
   next();
+};
+
+/**
+ * Enforces role-based authorization on privileged routes (e.g. manager-only reset).
+ */
+export function requireRole(role: StaffRole): express.RequestHandler {
+  return (_req, res, next) => {
+    const user = res.locals.user as AuthUser | undefined;
+    if (!user) {
+      res.status(401).json({ error: "請先登入系統" });
+      return;
+    }
+    if (user.role !== role) {
+      res.status(403).json({ error: "只有經理帳戶可執行此操作" });
+      return;
+    }
+    next();
+  };
+}
+
+/**
+ * Verifies Origin host or explicit X-Requested-With custom header on
+ * cookie-authenticated state-changing requests (POST/PUT/PATCH/DELETE).
+ */
+export const verifyCsrfRequest: express.RequestHandler = (req, res, next) => {
+  const method = req.method.toUpperCase();
+  if (method === "GET" || method === "HEAD" || method === "OPTIONS") {
+    next();
+    return;
+  }
+
+  const customHeader = (req.header("x-requested-with") ?? "").trim();
+  if (customHeader.length > 0) {
+    next();
+    return;
+  }
+
+  const origin = (req.header("origin") ?? "").trim();
+  const expectedHost = (
+    req.header("x-forwarded-host") ??
+    req.header("host") ??
+    ""
+  )
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+
+  if (origin && expectedHost) {
+    try {
+      const originHost = new URL(origin).host.toLowerCase();
+      if (originHost === expectedHost) {
+        next();
+        return;
+      }
+    } catch {
+      // Invalid Origin URL falls through to 403
+    }
+  }
+
+  res.status(403).json({ error: "無效的跨站請求" });
 };
 
 const MAX_BUCKETS = 2000;
 
-export function createSessionRateLimiter(): express.RequestHandler {
+export function createRateLimiter(options: {
+  getLimit: () => number;
+  getWindowMs: () => number;
+  keyFn: (req: express.Request, res: express.Response) => string;
+  errorMessage: string;
+}): express.RequestHandler {
   const buckets = new Map<string, { count: number; resetAt: number }>();
 
   const pruneExpired = (now: number) => {
@@ -51,7 +117,6 @@ export function createSessionRateLimiter(): express.RequestHandler {
         buckets.delete(key);
       }
     }
-    // Cap memory usage under arbitrary session headers
     if (buckets.size > MAX_BUCKETS) {
       const oldestKey = buckets.keys().next().value;
       if (oldestKey !== undefined) {
@@ -61,24 +126,24 @@ export function createSessionRateLimiter(): express.RequestHandler {
   };
 
   return (req, res, next) => {
-    const { rateLimitPerSession, rateWindowMs } = getServerConfig();
-    const headerId = req.header("x-session-id")?.trim().slice(0, 128);
-    const sessionKey = headerId || req.ip || "anonymous";
+    const limit = options.getLimit();
+    const windowMs = options.getWindowMs();
+    const key = options.keyFn(req, res);
     const now = Date.now();
 
     if (buckets.size > 100) {
       pruneExpired(now);
     }
 
-    const existing = buckets.get(sessionKey);
+    const existing = buckets.get(key);
     if (!existing || now > existing.resetAt) {
-      buckets.set(sessionKey, { count: 1, resetAt: now + rateWindowMs });
+      buckets.set(key, { count: 1, resetAt: now + windowMs });
       next();
       return;
     }
 
-    if (existing.count >= rateLimitPerSession) {
-      res.status(429).json({ error: "超出本時段請求上限，請稍後再試" });
+    if (existing.count >= limit) {
+      res.status(429).json({ error: options.errorMessage });
       return;
     }
 
@@ -87,11 +152,34 @@ export function createSessionRateLimiter(): express.RequestHandler {
   };
 }
 
-export const sessionRateLimiter = createSessionRateLimiter();
+export const sessionRateLimiter = createRateLimiter({
+  getLimit: () => getServerConfig().rateLimitPerSession,
+  getWindowMs: () => getServerConfig().rateWindowMs,
+  keyFn: (req, res) => {
+    const user = res.locals.user as AuthUser | undefined;
+    const headerId = req.header("x-session-id")?.trim().slice(0, 128);
+    return user?.username || headerId || req.ip || "anonymous";
+  },
+  errorMessage: "超出本時段請求上限，請稍後再試",
+});
+
+const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+
+export const loginRateLimiter = createRateLimiter({
+  getLimit: () => 10,
+  getWindowMs: () => FIFTEEN_MINUTES_MS,
+  keyFn: (req) => {
+    const forwarded = req.header("x-forwarded-for")?.split(",")[0]?.trim();
+    return forwarded || req.ip || "login-anonymous";
+  },
+  errorMessage: "登入嘗試過多，請稍後再試",
+});
 
 export const aiGuard: express.RequestHandler = (req, res, next) => {
-  demoPasscodeGuard(req, res, () => {
-    sessionRateLimiter(req, res, next);
+  requireAuth(req, res, () => {
+    verifyCsrfRequest(req, res, () => {
+      sessionRateLimiter(req, res, next);
+    });
   });
 };
 

@@ -55,8 +55,7 @@ export function OcrIntakePage() {
   const skus = useInventoryStore((s) => s.skus);
   const intakes = useInventoryStore((s) => s.intakes);
   const addIntake = useInventoryStore((s) => s.addIntake);
-  const demoPasscode = useInventoryStore((s) => s.demoPasscode);
-  const setPasscodeModalOpen = useInventoryStore((s) => s.setPasscodeModalOpen);
+  const handleSessionExpired = useInventoryStore((s) => s.handleSessionExpired);
   const showToast = useInventoryStore((s) => s.showToast);
   const setFallbackNotice = useInventoryStore((s) => s.setFallbackNotice);
 
@@ -99,13 +98,6 @@ export function OcrIntakePage() {
       }
     };
   }, [previewUrl]);
-
-  // Clear passcode auth error once the user updates the Demo passcode
-  useEffect(() => {
-    if (demoPasscode && errorMsg?.includes("密碼")) {
-      setErrorMsg(null);
-    }
-  }, [demoPasscode, errorMsg]);
 
   const cleanupPreview = () => {
     setPreviewUrl(null);
@@ -158,13 +150,11 @@ export function OcrIntakePage() {
 
       const outcome = await requestInvoiceOcr({
         imageBlob: compressed.blob,
-        passcode: demoPasscode,
       });
 
       if (!outcome.ok) {
         setStage("idle");
-        setErrorMsg(outcome.message);
-        setPasscodeModalOpen(true);
+        handleSessionExpired(outcome.message);
         return;
       }
 

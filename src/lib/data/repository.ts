@@ -7,6 +7,7 @@ import {
   SEED_SOAKS,
 } from "./seed";
 import type {
+  AuthUser,
   CreateIntakeRequest,
   CreateSkuRequest,
   Intake,
@@ -28,6 +29,10 @@ export interface InventorySnapshot {
   monthlyUsage: MonthlyUsagePoint[];
   suppliers: string[];
 }
+
+export type AuthMeResponse =
+  | { authenticated: true; user: AuthUser; needsSetup: false }
+  | { authenticated: false; user: null; needsSetup: boolean };
 
 export class ApiRequestError extends Error {
   readonly status: number;
@@ -65,11 +70,16 @@ export type FetchInventoryResult =
   | { unchanged: true; version: number }
   | { unchanged: false; state: InventoryState };
 
+const MUTATION_HEADERS = {
+  "Content-Type": "application/json",
+  "X-Requested-With": "fetch",
+} as const;
+
 /**
  * Client repository boundary:
- * - Provides deterministic initial snapshot for instant first paint.
- * - Routes all reads and writes through the Express backend /api/* endpoints
- *   so multiple devices share live inventory state.
+ * - Provides deterministic initial snapshot for clean state resets.
+ * - Routes all auth, read, and write operations through the Express backend /api/* endpoints
+ *   using HttpOnly signed session cookies.
  */
 export const inventoryRepository = {
   getInitialSnapshot(): InventorySnapshot {
@@ -91,6 +101,47 @@ export const inventoryRepository = {
     };
   },
 
+  async fetchAuthMe(): Promise<AuthMeResponse> {
+    const res = await fetch("/api/auth/me", {
+      method: "GET",
+      credentials: "same-origin",
+      headers: { Accept: "application/json" },
+    });
+    return parseJsonResponse<AuthMeResponse>(res);
+  },
+
+  async login(username: string, password: string): Promise<{ user: AuthUser }> {
+    const res = await fetch("/api/auth/login", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: MUTATION_HEADERS,
+      body: JSON.stringify({ username, password }),
+    });
+    return parseJsonResponse<{ user: AuthUser }>(res);
+  },
+
+  async claimDemoCredentials(
+    username: string,
+    password: string
+  ): Promise<{ user: AuthUser }> {
+    const res = await fetch("/api/auth/setup", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: MUTATION_HEADERS,
+      body: JSON.stringify({ username, password }),
+    });
+    return parseJsonResponse<{ user: AuthUser }>(res);
+  },
+
+  async logout(): Promise<void> {
+    const res = await fetch("/api/auth/logout", {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "X-Requested-With": "fetch" },
+    });
+    await parseJsonResponse<{ ok: boolean }>(res);
+  },
+
   async fetchInventory(sinceVersion?: number): Promise<FetchInventoryResult> {
     const query =
       typeof sinceVersion === "number" && sinceVersion > 0
@@ -98,6 +149,7 @@ export const inventoryRepository = {
         : "";
     const res = await fetch(`/api/inventory${query}`, {
       method: "GET",
+      credentials: "same-origin",
       headers: { Accept: "application/json" },
     });
     const data = await parseJsonResponse<
@@ -115,7 +167,8 @@ export const inventoryRepository = {
   ): Promise<{ sku: Sku; version: number }> {
     const res = await fetch("/api/skus", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      headers: MUTATION_HEADERS,
       body: JSON.stringify(input),
     });
     return parseJsonResponse<{ sku: Sku; version: number }>(res);
@@ -131,7 +184,8 @@ export const inventoryRepository = {
   }> {
     const res = await fetch("/api/intakes", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      headers: MUTATION_HEADERS,
       body: JSON.stringify(input),
     });
     return parseJsonResponse<{
@@ -148,7 +202,8 @@ export const inventoryRepository = {
   ): Promise<{ batch: SoakBatch; version: number }> {
     const res = await fetch("/api/soaks", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      headers: MUTATION_HEADERS,
       body: JSON.stringify({ skuId, dryWeight }),
     });
     return parseJsonResponse<{ batch: SoakBatch; version: number }>(res);
@@ -165,7 +220,8 @@ export const inventoryRepository = {
   }> {
     const res = await fetch(`/api/soaks/${encodeURIComponent(batchId)}`, {
       method: "PATCH",
-      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      headers: MUTATION_HEADERS,
       body: JSON.stringify({ wetWeight }),
     });
     return parseJsonResponse<{
@@ -186,7 +242,8 @@ export const inventoryRepository = {
   }> {
     const res = await fetch("/api/counts", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      credentials: "same-origin",
+      headers: MUTATION_HEADERS,
       body: JSON.stringify({ items, ...(date ? { date } : {}) }),
     });
     return parseJsonResponse<{
@@ -196,14 +253,11 @@ export const inventoryRepository = {
     }>(res);
   },
 
-  async resetDemoData(passcode: string): Promise<InventoryState> {
-    const headers: Record<string, string> = {};
-    if (passcode) {
-      headers["x-demo-passcode"] = passcode;
-    }
+  async resetDemoData(): Promise<InventoryState> {
     const res = await fetch("/api/demo/reset", {
       method: "POST",
-      headers,
+      credentials: "same-origin",
+      headers: { "X-Requested-With": "fetch" },
     });
     return parseJsonResponse<InventoryState>(res);
   },

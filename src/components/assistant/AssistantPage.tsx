@@ -130,8 +130,7 @@ export function AssistantPage() {
   const soaks = useInventoryStore((s) => s.soaks);
   const counts = useInventoryStore((s) => s.counts);
   const monthlyUsage = useInventoryStore((s) => s.monthlyUsage);
-  const demoPasscode = useInventoryStore((s) => s.demoPasscode);
-  const setPasscodeModalOpen = useInventoryStore((s) => s.setPasscodeModalOpen);
+  const handleSessionExpired = useInventoryStore((s) => s.handleSessionExpired);
   const setFallbackNotice = useInventoryStore((s) => s.setFallbackNotice);
 
   const [messages, setMessages] = useState<ChatMessage[]>([
@@ -190,7 +189,6 @@ export function AssistantPage() {
     const outcome = await streamInventoryChat({
       messages: historyForApi,
       context: { skus, soaks, counts, monthlyUsage },
-      passcode: demoPasscode,
       onChunk: (partial) => {
         setMessages((prev) =>
           prev.map((m) => (m.id === assistantId ? { ...m, content: partial } : m))
@@ -205,7 +203,7 @@ export function AssistantPage() {
         prev.filter((m) => m.id !== assistantId && m.id !== userMsg.id)
       );
       setInputText(trimmed);
-      setPasscodeModalOpen(true);
+      handleSessionExpired(outcome.message);
       return;
     }
 

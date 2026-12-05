@@ -65,7 +65,6 @@ function isOcrReviewPayload(value: unknown): value is OcrReviewPayload {
 
 export async function requestInvoiceOcr(params: {
   imageBlob: Blob;
-  passcode: string;
 }): Promise<ApiCallOutcome<OcrReviewPayload>> {
   const controller = new AbortController();
   const timeoutId = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
@@ -76,20 +75,19 @@ export async function requestInvoiceOcr(params: {
 
     const headers: Record<string, string> = {
       "x-session-id": getSessionId(),
+      "X-Requested-With": "fetch",
     };
-    if (params.passcode) {
-      headers["x-demo-passcode"] = params.passcode;
-    }
 
     const res = await fetch("/api/ocr", {
       method: "POST",
+      credentials: "same-origin",
       headers,
       body: formData,
       signal: controller.signal,
     });
 
     if (res.status === 401) {
-      return { ok: false, status: 401, message: "請輸入正確的 Demo 密碼" };
+      return { ok: false, status: 401, message: "登入已逾時，請重新登入" };
     }
 
     if (res.status === 429) {
@@ -273,7 +271,6 @@ export function buildContextAwareFallback(
 export async function streamInventoryChat(params: {
   messages: { role: "user" | "assistant"; content: string }[];
   context: ChatContextPayload;
-  passcode: string;
   onChunk: (text: string) => void;
 }): Promise<ApiCallOutcome<string>> {
   const controller = new AbortController();
@@ -283,14 +280,13 @@ export async function streamInventoryChat(params: {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "x-session-id": getSessionId(),
+      "X-Requested-With": "fetch",
     };
-    if (params.passcode) {
-      headers["x-demo-passcode"] = params.passcode;
-    }
 
     // B4: Thin payload — server injects authoritative context from inventoryRepository
     const res = await fetch("/api/chat", {
       method: "POST",
+      credentials: "same-origin",
       headers,
       body: JSON.stringify({
         messages: params.messages,
@@ -299,7 +295,7 @@ export async function streamInventoryChat(params: {
     });
 
     if (res.status === 401) {
-      return { ok: false, status: 401, message: "請輸入正確的 Demo 密碼" };
+      return { ok: false, status: 401, message: "登入已逾時，請重新登入" };
     }
 
     if (res.status === 429) {

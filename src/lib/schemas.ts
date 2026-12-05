@@ -328,3 +328,35 @@ export const submitStockCountRequestSchema = z.object({
     .min(1, "盤點明細不可為空"),
 });
 
+/* -------------------------------------------------------------------------- */
+/* Staff Authentication & Role Schemas                                        */
+/* -------------------------------------------------------------------------- */
+
+export const STAFF_ROLES = ["manager", "staff"] as const;
+export type StaffRole = (typeof STAFF_ROLES)[number];
+
+export interface AuthUser {
+  username: string;
+  name: string;
+  role: StaffRole;
+}
+
+export const loginRequestSchema = z.object({
+  username: z.string().trim().min(1, "請輸入用戶名稱").max(64),
+  password: z.string().min(1, "請輸入密碼").max(128),
+});
+
+export const claimDemoCredentialsSchema = z.object({
+  username: z
+    .string()
+    .trim()
+    .min(2, "用戶名稱最少需要 2 個字元")
+    .max(64, "用戶名稱不可超過 64 個字元"),
+  password: z
+    .string()
+    .min(6, "密碼最少需要 6 個字元")
+    .max(128, "密碼不可超過 128 個字元"),
+});
+
+
+

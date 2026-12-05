@@ -5,10 +5,11 @@ import {
   ClipboardPlus,
   Droplets,
   LayoutDashboard,
+  LogOut,
   MessageSquare,
   RotateCcw,
   Scale,
-  Settings,
+  User,
   X,
 } from "lucide-react";
 import type { AppRoute } from "../../lib/router";
@@ -37,34 +38,32 @@ interface AppShellProps {
 }
 
 export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) {
-  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [accountSheetOpen, setAccountSheetOpen] = useState(false);
+  const [confirmResetOpen, setConfirmResetOpen] = useState(false);
   const [isResetting, setIsResetting] = useState(false);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
 
+  const authStatus = useInventoryStore((s) => s.authStatus);
+  const currentUser = useInventoryStore((s) => s.currentUser);
   const toastMessage = useInventoryStore((s) => s.toastMessage);
   const clearToast = useInventoryStore((s) => s.clearToast);
   const fallbackNotice = useInventoryStore((s) => s.fallbackNotice);
   const setFallbackNotice = useInventoryStore((s) => s.setFallbackNotice);
-  const demoPasscode = useInventoryStore((s) => s.demoPasscode);
-  const setDemoPasscode = useInventoryStore((s) => s.setDemoPasscode);
-  const passcodeModalOpen = useInventoryStore((s) => s.passcodeModalOpen);
-  const setPasscodeModalOpen = useInventoryStore((s) => s.setPasscodeModalOpen);
   const syncFromServer = useInventoryStore((s) => s.syncFromServer);
   const resetDemoData = useInventoryStore((s) => s.resetDemoData);
-  const showToast = useInventoryStore((s) => s.showToast);
+  const logout = useInventoryStore((s) => s.logout);
 
-  const [passcodeDraft, setPasscodeDraft] = useState(demoPasscode);
+  const isManager = currentUser?.role === "manager";
 
   useEffect(() => {
     setFallbackNotice(null);
+    setAccountSheetOpen(false);
+    setConfirmResetOpen(false);
   }, [currentRoute, setFallbackNotice]);
 
   useEffect(() => {
-    if (passcodeModalOpen) {
-      setPasscodeDraft(demoPasscode);
-    }
-  }, [passcodeModalOpen, demoPasscode]);
+    if (authStatus !== "authenticated") return;
 
-  useEffect(() => {
     void syncFromServer({ force: true });
 
     const handleFocus = () => {
@@ -90,7 +89,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
       document.removeEventListener("visibilitychange", handleVisibility);
       window.clearInterval(intervalId);
     };
-  }, [syncFromServer]);
+  }, [authStatus, syncFromServer]);
 
   const activeNav = NAV_ITEMS.find((item) => item.route === currentRoute) ?? NAV_ITEMS[0];
 
@@ -100,27 +99,27 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
     onNavigate(route);
   };
 
-  const handleSavePasscode = (e: React.FormEvent) => {
-    e.preventDefault();
-    setDemoPasscode(passcodeDraft);
-    setPasscodeModalOpen(false);
-    setSettingsOpen(false);
-    showToast("已更新 Demo 密碼設定");
-  };
-
   const handleReset = async () => {
-    if (isResetting) return;
+    if (isResetting || !isManager) return;
     setIsResetting(true);
     try {
       const ok = await resetDemoData();
       if (ok) {
-        setSettingsOpen(false);
-      } else if (useInventoryStore.getState().passcodeModalOpen) {
-        setPasscodeDraft(useInventoryStore.getState().demoPasscode);
-        setSettingsOpen(false);
+        setConfirmResetOpen(false);
+        setAccountSheetOpen(false);
       }
     } finally {
       setIsResetting(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    if (isLoggingOut) return;
+    setIsLoggingOut(true);
+    try {
+      await logout();
+    } finally {
+      setIsLoggingOut(false);
     }
   };
 
@@ -166,18 +165,63 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
           })}
         </nav>
 
-        <div className="px-4 py-4 border-t border-stone-200 space-y-2.5">
-          <div className="text-xs text-stone-500">示範數據（假設值）</div>
+        {/* Signed-in Demo Account Footer */}
+        <div className="px-4 py-4 border-t border-stone-200 space-y-3">
+          {currentUser && (
+            <div className="min-w-0 text-xs text-stone-500 truncate">
+              <span>已登入</span>
+              <span className="mx-1.5 text-stone-300" aria-hidden="true">·</span>
+              <span className="font-medium text-stone-800">{currentUser.username}</span>
+            </div>
+          )}
+
+          {isManager && (
+            <div className="space-y-1.5">
+              {confirmResetOpen ? (
+                <div className="bg-stone-50 border border-stone-200 rounded-sm p-2.5 space-y-2">
+                  <p className="text-[11px] text-stone-600 leading-relaxed">
+                    確定還原全部示範庫存、浸發及盤點紀錄？
+                  </p>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={isResetting}
+                      onClick={() => setConfirmResetOpen(false)}
+                      className="px-2 py-1.5 text-xs text-stone-600 bg-white hover:bg-stone-100 border border-stone-300 rounded-sm"
+                    >
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isResetting}
+                      onClick={() => void handleReset()}
+                      className="px-2 py-1.5 text-xs font-medium bg-red-800 hover:bg-red-900 disabled:opacity-50 text-white rounded-sm"
+                    >
+                      {isResetting ? "重設中…" : "確認重設"}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => setConfirmResetOpen(true)}
+                  className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-stone-700 bg-stone-50 hover:bg-stone-100 border border-stone-200 rounded-sm transition-colors whitespace-nowrap"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>重設示範數據</span>
+                </button>
+              )}
+            </div>
+          )}
+
           <button
             type="button"
-            onClick={() => {
-              setPasscodeDraft(demoPasscode);
-              setSettingsOpen(true);
-            }}
-            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-stone-700 bg-stone-100 hover:bg-stone-200 border border-stone-200 rounded-sm transition-colors whitespace-nowrap"
+            disabled={isLoggingOut}
+            onClick={() => void handleLogout()}
+            className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-stone-700 bg-white hover:bg-stone-100 border border-stone-300 rounded-sm transition-colors whitespace-nowrap disabled:opacity-50"
           >
-            <Settings className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-            <span>會議設定 / 重設</span>
+            <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{isLoggingOut ? "登出中…" : "登出"}</span>
           </button>
         </div>
       </aside>
@@ -200,17 +244,109 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
           <span className="text-xs text-[#d6be96] whitespace-nowrap">{activeNav.label}</span>
           <button
             type="button"
-            aria-label="會議設定與重設"
+            aria-label="帳戶與登出"
+            aria-expanded={accountSheetOpen}
             onClick={() => {
-              setPasscodeDraft(demoPasscode);
-              setSettingsOpen(true);
+              setConfirmResetOpen(false);
+              setAccountSheetOpen((prev) => !prev);
             }}
-            className="min-h-[40px] min-w-[40px] -mr-2 flex items-center justify-center text-stone-200 hover:text-white"
+            className="min-h-[44px] min-w-[44px] -mr-2 flex items-center justify-center text-stone-200 hover:text-white"
           >
-            <Settings className="w-4 h-4" aria-hidden="true" />
+            <User className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
       </header>
+
+      {/* Mobile Lightweight Account Sheet */}
+      {accountSheetOpen && (
+        <div className="md:hidden fixed inset-0 z-40">
+          <button
+            type="button"
+            aria-label="關閉帳戶選單"
+            onClick={() => {
+              setAccountSheetOpen(false);
+              setConfirmResetOpen(false);
+            }}
+            className="fixed inset-0 bg-stone-900/40"
+          />
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="帳戶選單"
+            className="fixed top-12 right-3 left-3 max-w-xs ml-auto bg-white border border-stone-200 rounded-sm p-4 space-y-3 z-50"
+          >
+            <div className="flex items-center justify-between gap-2 pb-2.5 border-b border-stone-200">
+              <div className="min-w-0 text-xs text-stone-500 truncate">
+                <span>已登入</span>
+                <span className="mx-1.5 text-stone-300" aria-hidden="true">·</span>
+                <span className="text-sm font-semibold text-stone-900">
+                  {currentUser?.username ?? "示範帳戶"}
+                </span>
+              </div>
+              <button
+                type="button"
+                aria-label="關閉帳戶選單"
+                onClick={() => {
+                  setAccountSheetOpen(false);
+                  setConfirmResetOpen(false);
+                }}
+                className="min-h-[36px] min-w-[36px] -mt-1 -mr-1 flex items-center justify-center text-stone-500 hover:text-stone-900"
+              >
+                <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            {isManager && (
+              <div>
+                {confirmResetOpen ? (
+                  <div className="bg-stone-50 border border-stone-200 rounded-sm p-3 space-y-2.5">
+                    <p className="text-xs text-stone-600 leading-relaxed">
+                      確定還原全部示範庫存、浸發及盤點紀錄？
+                    </p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={isResetting}
+                        onClick={() => setConfirmResetOpen(false)}
+                        className="min-h-[40px] px-3 text-xs text-stone-700 bg-white border border-stone-300 rounded-sm"
+                      >
+                        取消
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isResetting}
+                        onClick={() => void handleReset()}
+                        className="min-h-[40px] px-3 text-xs font-medium bg-red-800 hover:bg-red-900 disabled:opacity-50 text-white rounded-sm"
+                      >
+                        {isResetting ? "重設中…" : "確認重設"}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmResetOpen(true)}
+                    className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 text-sm font-medium text-stone-700 bg-stone-50 hover:bg-stone-100 border border-stone-200 rounded-sm"
+                  >
+                    <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>重設示範數據</span>
+                  </button>
+                )}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={isLoggingOut}
+              onClick={() => void handleLogout()}
+              className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 text-sm font-medium text-stone-800 bg-white hover:bg-stone-100 border border-stone-300 rounded-sm disabled:opacity-50"
+            >
+              <LogOut className="w-4 h-4 shrink-0" aria-hidden="true" />
+              <span>{isLoggingOut ? "登出中…" : "登出系統"}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Main Content Area */}
       <div className="flex-1 md:ml-56 min-w-0 flex flex-col">
@@ -285,132 +421,6 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
-      )}
-
-      {/* Meeting Settings & Reset Modal */}
-      {settingsOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="settings-modal-title"
-          className="fixed inset-0 z-50 bg-stone-900/50 flex items-center justify-center p-4"
-        >
-          <div className="bg-white border border-stone-200 rounded-sm w-full max-w-md p-6 space-y-5">
-            <div className="flex items-center justify-between border-b border-stone-200 pb-3">
-              <h2 id="settings-modal-title" className="text-base font-semibold text-[#ab8c5c]">
-                會議設定與示範數據
-              </h2>
-              <button
-                type="button"
-                aria-label="關閉視窗"
-                onClick={() => setSettingsOpen(false)}
-                className="text-stone-500 hover:text-stone-900 p-1"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="space-y-2">
-              <p className="text-sm text-stone-600 leading-relaxed">
-                開會示範前可一鍵還原所有乾貨庫存、浸發批次及盤點紀錄至初始示範數據（假設值）。
-              </p>
-              <button
-                type="button"
-                disabled={isResetting}
-                onClick={() => void handleReset()}
-                className="w-full flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium bg-stone-100 hover:bg-stone-200 disabled:opacity-50 text-stone-900 border border-stone-300 rounded-sm transition-colors"
-              >
-                <RotateCcw className="w-4 h-4" aria-hidden="true" />
-                <span>{isResetting ? "重設中…" : "重設全部示範數據"}</span>
-              </button>
-            </div>
-
-            <form onSubmit={handleSavePasscode} className="space-y-3 pt-3 border-t border-stone-200">
-              <div>
-                <label
-                  htmlFor="demo-passcode-settings"
-                  className="block text-xs font-medium text-stone-600 mb-1"
-                >
-                  會議 Demo 密碼（如伺服器有設定才需填寫）
-                </label>
-                <input
-                  id="demo-passcode-settings"
-                  type="password"
-                  value={passcodeDraft}
-                  onChange={(e) => setPasscodeDraft(e.target.value)}
-                  placeholder="輸入 Demo 密碼"
-                  className="w-full px-3 py-2 bg-white border border-stone-300 rounded-sm text-stone-900"
-                />
-              </div>
-              <div className="flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setSettingsOpen(false)}
-                  className="px-4 py-2 text-sm text-stone-600 hover:text-stone-900 border border-stone-200 rounded-sm"
-                >
-                  取消
-                </button>
-                <button
-                  type="submit"
-                  className="px-4 py-2 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] text-white rounded-sm"
-                >
-                  儲存設定
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-
-      {/* 401 Passcode Prompt Modal */}
-      {passcodeModalOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="passcode-modal-title"
-          className="fixed inset-0 z-50 bg-stone-900/50 flex items-center justify-center p-4"
-        >
-          <form
-            onSubmit={handleSavePasscode}
-            className="bg-white border border-stone-200 rounded-sm w-full max-w-sm p-6 space-y-4"
-          >
-            <h2 id="passcode-modal-title" className="text-base font-semibold text-[#ab8c5c]">
-              需要輸入 Demo 密碼
-            </h2>
-            <p className="text-sm text-stone-600">
-              此功能受會議 Demo 密碼保護，請輸入密碼後再試。
-            </p>
-            <div>
-              <label htmlFor="demo-passcode-prompt" className="sr-only">
-                Demo 密碼
-              </label>
-              <input
-                id="demo-passcode-prompt"
-                type="password"
-                value={passcodeDraft}
-                onChange={(e) => setPasscodeDraft(e.target.value)}
-                placeholder="輸入 Demo 密碼"
-                autoFocus
-                className="w-full px-3 py-2 bg-white border border-stone-300 rounded-sm text-stone-900"
-              />
-            </div>
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setPasscodeModalOpen(false)}
-                className="px-4 py-2 text-sm text-stone-600 border border-stone-200 rounded-sm"
-              >
-                取消
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 text-sm font-medium bg-[#253b33] hover:bg-[#1b2c26] text-white rounded-sm"
-              >
-                確認
-              </button>
-            </div>
-          </form>
         </div>
       )}
     </div>
