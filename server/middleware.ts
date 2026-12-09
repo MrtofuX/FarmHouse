@@ -1,11 +1,11 @@
 import type express from "express";
-import type { AuthUser, StaffRole } from "../src/lib/schemas.js";
+import type { AuthUser, StaffRole } from "../src/lib/schemas.ts";
 import {
   parseCookieHeader,
   SESSION_COOKIE_NAME,
   verifySessionToken,
-} from "./auth.js";
-import { getServerConfig } from "./config.js";
+} from "./auth.ts";
+import { getServerConfig } from "./config.ts";
 
 export class DomainNotFoundError extends Error {
   constructor(message: string) {

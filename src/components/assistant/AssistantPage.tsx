@@ -138,7 +138,7 @@ export function AssistantPage() {
       id: "welcome",
       role: "assistant",
       content:
-        "你好！我係農圃飯店智能庫存助手。你可以直接問我鮑參翅肚各品項庫存、每月用量成本、盤點差異或者浸發出成率，手機可直接用鍵盤廣東話語音輸入。",
+        "你好！我係農圃飯店智能庫存助手。你可以直接問我燕窩、鮑參翅肚、海味海鮮、茶葉、酒類或臘味共 11 類貨品庫存、盤點差異及浸發出成率，手機可直接用鍵盤廣東話語音輸入。",
     },
   ]);
   const [inputText, setInputText] = useState("");
@@ -237,7 +237,7 @@ export function AssistantPage() {
     <div className="flex flex-col min-h-[calc(100vh-11rem)] md:min-h-[calc(100vh-5rem)]">
       <PageHeader
         title="AI助手"
-        subtitle="以即時示範庫存數據回答查詢，支援手機鍵盤廣東話語音輸入"
+        subtitle="以即時庫存數據回答 11 類貨品查詢，支援手機鍵盤廣東話語音輸入"
       />
 
       {/* Conversation Thread */}

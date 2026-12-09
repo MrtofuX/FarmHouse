@@ -1,7 +1,19 @@
-import { CATEGORIES } from "./schemas.js";
-import type { Category, Sku, SoakBatch, StockCount } from "./schemas.js";
+import {
+  ACCOUNT_IDS,
+  ACCOUNT_LABELS,
+  CATEGORIES,
+  CATEGORY_META,
+  CORE_STOCK_CATEGORIES,
+} from "./schemas.ts";
+import type {
+  AccountId,
+  Category,
+  Sku,
+  SoakBatch,
+  StockCount,
+} from "./schemas.ts";
 
-/** Yield abnormality threshold: below 90% of standard yield multiplier (demo assumption). */
+/** Yield abnormality threshold: below 90% of standard yield multiplier. */
 export const YIELD_ABNORMAL_RATIO = 0.9;
 
 /** Price increase alert threshold: strictly greater than 1%. */
@@ -15,10 +27,10 @@ export function round2(value: number): number {
   return Math.round(value * 100) / 100;
 }
 
-/** stockValue(sku) = theoreticalQty * unitPrice */
+/** stockValue(sku) = theoreticalQty * unitPrice (2-decimal precision for fractional prices) */
 export function stockValue(sku: Pick<Sku, "theoreticalQty" | "unitPrice">): number {
   if (!Number.isFinite(sku.theoreticalQty) || !Number.isFinite(sku.unitPrice)) return 0;
-  return Math.round(sku.theoreticalQty * sku.unitPrice);
+  return round2(sku.theoreticalQty * sku.unitPrice);
 }
 
 /** yieldRate(batch) = wetWeight / dryWeight, or null if not yet finished or invalid dryWeight. */
@@ -36,7 +48,6 @@ export function isYieldAbnormal(
   if (!sku || !Number.isFinite(sku.yieldStd) || sku.yieldStd <= 0) return false;
   const rate = yieldRate(batch);
   if (rate === null) return false;
-  // Compare with 4-decimal tolerance to avoid IEEE 754 drift at exact 0.9 boundary
   return rate < sku.yieldStd * YIELD_ABNORMAL_RATIO - 1e-9;
 }
 
@@ -56,10 +67,10 @@ export function varianceValue(
   return Math.round(diff * sku.unitPrice);
 }
 
-/** isLowStock(sku) = theoreticalQty < minQty */
+/** isLowStock(sku) = minQty > 0 && theoreticalQty < minQty */
 export function isLowStock(sku: Pick<Sku, "theoreticalQty" | "minQty">): boolean {
   if (!Number.isFinite(sku.theoreticalQty) || !Number.isFinite(sku.minQty)) return false;
-  return sku.theoreticalQty < sku.minQty;
+  return sku.minQty > 0 && sku.theoreticalQty < sku.minQty;
 }
 
 /** priceChange(newP, oldP) = (newP - oldP) / oldP */
@@ -75,25 +86,68 @@ export function isPriceSpike(newPrice: number, oldPrice: number): boolean {
 
 /** Total inventory value across all items. */
 export function totalStockValue(skus: Sku[]): number {
-  return skus.reduce((sum, sku) => sum + stockValue(sku), 0);
+  return round2(skus.reduce((sum, sku) => sum + stockValue(sku), 0));
 }
 
-/** Inventory value aggregated by the 4 canonical dried seafood categories. */
-export function categoryTotals(skus: Sku[]): { category: Category; value: number; count: number }[] {
-  const map = new Map<Category, { value: number; count: number }>();
+const CORE_CATEGORY_SET = new Set<string>(CORE_STOCK_CATEGORIES);
+
+/**
+ * Inventory value aggregated across the 11 canonical stock categories plus any
+ * operational invoice categories once items have been created in them.
+ */
+export function categoryTotals(
+  skus: Sku[]
+): { category: Category; accountId: AccountId; value: number; count: number; pricedCount: number }[] {
+  const map = new Map<Category, { value: number; count: number; pricedCount: number }>();
   for (const cat of CATEGORIES) {
-    map.set(cat, { value: 0, count: 0 });
+    map.set(cat, { value: 0, count: 0, pricedCount: 0 });
   }
   for (const sku of skus) {
     const entry = map.get(sku.category);
+    if (entry) {
+      entry.value = round2(entry.value + stockValue(sku));
+      entry.count += 1;
+      if (sku.unitPrice > 0) entry.pricedCount += 1;
+    }
+  }
+  return CATEGORIES.filter(
+    (category) => CORE_CATEGORY_SET.has(category) || (map.get(category)?.count ?? 0) > 0
+  ).map((category) => {
+    const entry = map.get(category)!;
+    return {
+      category,
+      accountId: CATEGORY_META[category].accountId,
+      value: entry.value,
+      count: entry.count,
+      pricedCount: entry.pricedCount,
+    };
+  });
+}
+
+/** Inventory value aggregated across the 3 accounting GL accounts. */
+export function accountTotals(
+  skus: Sku[]
+): { accountId: AccountId; shortLabel: string; description: string; value: number; count: number }[] {
+  const map = new Map<AccountId, { value: number; count: number }>();
+  for (const accountId of ACCOUNT_IDS) {
+    map.set(accountId, { value: 0, count: 0 });
+  }
+  for (const sku of skus) {
+    const entry = map.get(sku.accountId);
     if (entry) {
       entry.value += stockValue(sku);
       entry.count += 1;
     }
   }
-  return CATEGORIES.map((category) => {
-    const entry = map.get(category)!;
-    return { category, value: entry.value, count: entry.count };
+  return ACCOUNT_IDS.map((accountId) => {
+    const entry = map.get(accountId)!;
+    return {
+      accountId,
+      shortLabel: ACCOUNT_LABELS[accountId].shortLabel,
+      description: ACCOUNT_LABELS[accountId].description,
+      value: entry.value,
+      count: entry.count,
+    };
   });
 }
 
@@ -123,21 +177,32 @@ export function totalVarianceValue(skus: Sku[], latestCount: StockCount | undefi
 /* Formatting Helpers (Hong Kong Dollar & Tabular Numeric Strings)            */
 /* -------------------------------------------------------------------------- */
 
-const hkdFormatter = new Intl.NumberFormat("zh-HK", {
+const hkdIntFormatter = new Intl.NumberFormat("zh-HK", {
   style: "currency",
   currency: "HKD",
   maximumFractionDigits: 0,
 });
 
+const hkdDecFormatter = new Intl.NumberFormat("zh-HK", {
+  style: "currency",
+  currency: "HKD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
 export function formatHKD(amount: number): string {
-  if (!Number.isFinite(amount)) return hkdFormatter.format(0);
-  return hkdFormatter.format(Math.round(amount));
+  if (!Number.isFinite(amount)) return hkdIntFormatter.format(0);
+  const rounded = round2(amount);
+  const safe = Math.abs(rounded) < 1e-6 ? 0 : rounded;
+  const hasCents = Math.abs(safe - Math.round(safe)) > 1e-6;
+  return hasCents ? hkdDecFormatter.format(safe) : hkdIntFormatter.format(Math.round(safe));
 }
 
 export function formatSignedHKD(amount: number): string {
-  if (!Number.isFinite(amount) || Math.round(amount) === 0) return formatHKD(0);
-  const rounded = Math.round(amount);
-  const absFormatted = hkdFormatter.format(Math.abs(rounded));
+  if (!Number.isFinite(amount)) return formatHKD(0);
+  const rounded = round2(amount);
+  if (Math.abs(rounded) < 1e-6) return formatHKD(0);
+  const absFormatted = formatHKD(Math.abs(rounded));
   return rounded > 0 ? `+${absFormatted}` : `-${absFormatted}`;
 }
 

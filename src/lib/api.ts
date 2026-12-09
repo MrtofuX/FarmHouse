@@ -1,11 +1,17 @@
-import ocrSampleMock from "../../mocks/ocr-sample.json";
 import chatFallbackMock from "../../mocks/chat-fallback.json";
-import type {
-  MonthlyUsagePoint,
-  OcrReviewPayload,
-  Sku,
-  SoakBatch,
-  StockCount,
+import {
+  DECEMBER_DEMO_INVOICES,
+  matchOcrLinesToLiveSkus,
+  type DemoOcrInvoiceOption,
+} from "./data/december-invoices";
+import {
+  CATEGORIES,
+  type Category,
+  type MonthlyUsagePoint,
+  type OcrReviewPayload,
+  type Sku,
+  type SoakBatch,
+  type StockCount,
 } from "./schemas";
 import {
   abnormalSoakBatches,
@@ -13,6 +19,7 @@ import {
   formatHKD,
   formatSignedHKD,
   formatWeight,
+  isLowStock,
   lowStockSkus,
   stockValue,
   totalStockValue,
@@ -38,17 +45,21 @@ export type ApiCallOutcome<T> =
   | { ok: true; data: T; isFallback: true; reason: string }
   | { ok: false; status: 401; message: string };
 
-export function getDemoOcrSample(): OcrReviewPayload {
-  const sample = ocrSampleMock as OcrReviewPayload;
-  return {
-    ...sample,
-    lines: sample.lines.map((l) => ({
-      ...l,
-      fieldConfidence: { ...l.fieldConfidence },
-    })),
-    checks: { ...sample.checks },
-    warnings: [...sample.warnings],
-  };
+export type { DemoOcrInvoiceOption };
+
+export function getDemoOcrSamples(): DemoOcrInvoiceOption[] {
+  return DECEMBER_DEMO_INVOICES;
+}
+
+export function getDemoOcrSample(
+  demoId?: string,
+  liveSkus: Sku[] = []
+): OcrReviewPayload {
+  const chosen =
+    (demoId
+      ? DECEMBER_DEMO_INVOICES.find((inv) => inv.id === demoId)
+      : undefined) ?? DECEMBER_DEMO_INVOICES[0];
+  return matchOcrLinesToLiveSkus(chosen.payload, liveSkus);
 }
 
 function isOcrReviewPayload(value: unknown): value is OcrReviewPayload {
@@ -149,6 +160,18 @@ export interface ChatContextPayload {
 
 export const CHAT_SUGGESTIONS: string[] = chatFallbackMock.suggestions;
 
+function matchCategoryFromQuestion(question: string): Category | null {
+  for (const cat of CATEGORIES) {
+    if (question.includes(cat)) return cat;
+  }
+  if (/茅台|紅酒|白酒|香檳|威士忌|五糧液|酒/.test(question)) return "酒類";
+  if (/普洱|鐵觀音|龍井|烏龍|茶/.test(question)) return "茶葉";
+  if (/臘腸|潤腸|臘肉|臘鴨/.test(question)) return "臘味";
+  if (/魚翅|排翅|散翅|牙揀/.test(question)) return "魚翅";
+  if (/石斛|霍山/.test(question)) return "石斛";
+  return null;
+}
+
 /**
  * Generates an accurate fallback response computed directly from current live store context
  * when the API is offline, rate-limited, or times out (>20s), including valid `<chart>` JSON
@@ -160,73 +183,14 @@ export function buildContextAwareFallback(
 ): string {
   const q = question.trim();
 
-  if (q.includes("花膠")) {
-    const mawSkus = context.skus.filter((s) => s.category === "花膠");
-    const latestMonth = context.monthlyUsage[context.monthlyUsage.length - 1];
-    const abnormalMaw = abnormalSoakBatches(context.soaks, context.skus).filter(
-      (b) => mawSkus.some((s) => s.id === b.skuId)
-    );
-    const lines = mawSkus.map(
-      (s) =>
-        `- ${s.name}：${formatWeight(s.theoreticalQty)}${s.unit} × ${formatHKD(
-          s.unitPrice
-        )} = ${formatHKD(stockValue(s))}`
-    );
-    const abnormalNote =
-      abnormalMaw.length > 0
-        ? `\n- 異常提醒：批次 ${abnormalMaw[0].batchNo} 出成率為 ${(
-            yieldRate(abnormalMaw[0]) ?? 0
-          ).toFixed(2)}x，低於標準 90%，建議覆核浸發工序。`
-        : "";
-    const chartBlock = JSON.stringify({
-      type: "line",
-      title: "近六個月花膠用量成本（HKD）",
-      x: context.monthlyUsage.map((m) => m.month),
-      series: [
-        {
-          name: "花膠用量成本(HKD)",
-          data: context.monthlyUsage.map((m) => m.mawCost),
-        },
-      ],
-    });
-    return `${latestMonth?.month ?? "今個月"}花膠用量成本約為 ${formatHKD(
-      latestMonth?.mawCost ?? 46800
-    )}，現有 ${mawSkus.length} 個花膠品項：\n${lines.join(
-      "\n"
-    )}${abnormalNote}\n\n<chart>\n${chartBlock}\n</chart>`;
-  }
-
-  if (q.includes("鮑魚")) {
-    const abaloneSkus = context.skus.filter((s) => s.category === "鮑魚");
-    const total = totalStockValue(abaloneSkus);
-    const lines = abaloneSkus.map((s) => {
-      const lowNote = s.theoreticalQty < s.minQty ? "（低於安全存量，建議補貨）" : "";
-      return `- ${s.name}：${formatWeight(s.theoreticalQty)}${s.unit} × ${formatHKD(
-        s.unitPrice
-      )} = ${formatHKD(stockValue(s))}${lowNote}`;
-    });
-    const catTotals = categoryTotals(context.skus);
-    const chartBlock = JSON.stringify({
-      type: "bar",
-      title: "各類乾貨現存庫存值（HKD）",
-      x: catTotals.map((c) => c.category),
-      series: [
-        {
-          name: "庫存總值(HKD)",
-          data: catTotals.map((c) => c.value),
-        },
-      ],
-    });
-    return `鮑魚類現有 ${abaloneSkus.length} 個品項，庫存總值 ${formatHKD(
-      total
-    )}：\n${lines.join("\n")}\n\n<chart>\n${chartBlock}\n</chart>`;
-  }
-
   if (q.includes("差異") || q.includes("盤點")) {
     const latest = context.counts[0];
+    if (!latest) {
+      return "系統目前未有已提交的盤點紀錄，請先前往「實物盤點」完成並提交盤點。";
+    }
     const totalVar = totalVarianceValue(context.skus, latest);
     const skuMap = new Map(context.skus.map((s) => [s.id, s]));
-    const diffs = (latest?.items ?? [])
+    const diffs = latest.items
       .map((item) => {
         const sku = skuMap.get(item.skuId);
         if (!sku) return null;
@@ -239,33 +203,84 @@ export function buildContextAwareFallback(
       .sort((a, b) => Math.abs(b.diffVal) - Math.abs(a.diffVal));
 
     if (diffs.length === 0) {
-      return "最新一次盤點全部品項均無明顯差異，帳實相符。";
+      return `最新一次盤點（${latest.date}）全部品項均無明顯差異，帳實相符。`;
     }
 
     const top3 = diffs.slice(0, 3);
     const lines = top3.map(
       (d) =>
-        `- ${d.sku.name}：差異 ${d.diffQty > 0 ? "+" : ""}${d.diffQty.toFixed(1)}${
+        `- ${d.sku.itemCode} ${d.sku.name}：差異 ${d.diffQty > 0 ? "+" : ""}${d.diffQty.toFixed(1)}${
           d.sku.unit
         } × ${formatHKD(d.sku.unitPrice)} = ${formatSignedHKD(d.diffVal)}`
     );
-    return `最新一次盤點（${latest?.date ?? "本月"}）總差異為 ${formatSignedHKD(
+    return `最新一次盤點（${latest.date}）總差異為 ${formatSignedHKD(
       totalVar
-    )}，差異金額最大嘅 3 個品項：\n${lines.join(
+    )}，差異最大的 ${top3.length} 個品項：\n${lines.join(
       "\n"
-    )}\n- 建議優先核對負差異較大品項嘅出倉領料及浸發前過磅記錄。`;
+    )}\n- 建議優先核對負差異較大品項的出倉領料及浸發前過磅記錄。`;
+  }
+
+  const matchedCategory = matchCategoryFromQuestion(q);
+  if (matchedCategory) {
+    const catSkus = context.skus.filter((s) => s.category === matchedCategory);
+    const total = totalStockValue(catSkus);
+    const lines = catSkus.slice(0, 10).map((s) => {
+      const lowNote = isLowStock(s) ? "（低於安全存量，建議補貨）" : "";
+      return `- ${s.itemCode} ${s.name}：${formatWeight(s.theoreticalQty)}${s.unit} × ${formatHKD(
+        s.unitPrice
+      )} = ${formatHKD(stockValue(s))}${lowNote}`;
+    });
+    const moreNote =
+      catSkus.length > 10 ? `\n- ……以及其餘 ${catSkus.length - 10} 個品項` : "";
+
+    let chartSection = "";
+    if (matchedCategory === "花膠" && context.monthlyUsage.length > 0) {
+      const chartBlock = JSON.stringify({
+        type: "line",
+        title: "花膠月度用量成本（HKD）",
+        x: context.monthlyUsage.map((m) => m.month),
+        series: [
+          {
+            name: "花膠用量成本(HKD)",
+            data: context.monthlyUsage.map((m) => m.mawCost),
+          },
+        ],
+      });
+      chartSection = `\n\n<chart>\n${chartBlock}\n</chart>`;
+    } else if (totalStockValue(context.skus) > 0) {
+      const catTotals = categoryTotals(context.skus).filter((c) => c.value > 0);
+      if (catTotals.length > 0) {
+        const chartBlock = JSON.stringify({
+          type: "bar",
+          title: "各類現存庫存值（HKD）",
+          x: catTotals.map((c) => c.category),
+          series: [
+            {
+              name: "庫存總值(HKD)",
+              data: catTotals.map((c) => c.value),
+            },
+          ],
+        });
+        chartSection = `\n\n<chart>\n${chartBlock}\n</chart>`;
+      }
+    }
+
+    return `${matchedCategory}類現有 ${catSkus.length} 個品項，庫存總值 ${formatHKD(
+      total
+    )}：\n${lines.join("\n")}${moreNote}${chartSection}`;
   }
 
   const totalVal = totalStockValue(context.skus);
+  const pricedCount = context.skus.filter((s) => s.unitPrice > 0).length;
   const lowItems = lowStockSkus(context.skus);
   const abnormal = abnormalSoakBatches(context.soaks, context.skus);
-  return `系統目前追蹤 ${context.skus.length} 個品項，庫存總值 ${formatHKD(
+  return `系統目前追蹤 11 類共 ${context.skus.length} 個品項（已錄單價 ${pricedCount} 項），庫存總值 ${formatHKD(
     totalVal
   )}：\n- 低於安全存量：${lowItems.length} 項${
     lowItems.length > 0 ? `（${lowItems.map((s) => s.name).join("、")}）` : ""
   }\n- 出成率異常批次：${abnormal.length} 批${
     abnormal.length > 0 ? `（${abnormal.map((b) => b.batchNo).join("、")}）` : ""
-  }\n- 如需查詢特定品項或趨勢，可直接輸入「鮑魚」、「花膠」或「盤點差異」。`;
+  }\n- 如需查詢特定類別，可直接輸入「燕窩」、「鮑魚」、「花膠」、「酒類」、「茶葉」或「盤點差異」。`;
 }
 
 export async function streamInventoryChat(params: {

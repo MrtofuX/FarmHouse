@@ -1,5 +1,5 @@
-import { isPriceSpike, priceChange, round2 } from "../src/lib/calc.js";
-import { ocrRawOutputSchema } from "../src/lib/schemas.js";
+import { isPriceSpike, priceChange, round2 } from "../src/lib/calc.ts";
+import { ocrRawOutputSchema } from "../src/lib/schemas.ts";
 import type {
   Category,
   OcrCategory,
@@ -8,14 +8,21 @@ import type {
   OcrReviewLine,
   OcrReviewPayload,
   Sku,
-} from "../src/lib/schemas.js";
-import { convertQuantityAndPrice, normalizeUnit } from "./units.js";
+} from "../src/lib/schemas.ts";
+import { convertQuantityAndPrice, normalizeUnit } from "./units.ts";
 
 const OCR_CATEGORY_TO_SYSTEM: Record<OcrCategory, Category | null> = {
+  bird_nest: "燕窩",
   abalone: "鮑魚",
-  sea_cucumber: "海參",
   shark_fin: "魚翅",
   fish_maw: "花膠",
+  sea_cucumber: "海參",
+  shihu: "石斛",
+  dried_seafood: "海味",
+  seafood: "海鮮",
+  tea: "茶葉",
+  wine: "酒類",
+  cured_meat: "臘味",
   other: null,
 };
 
@@ -36,8 +43,32 @@ const CHAR_NORMALIZE_MAP: Record<string, string> = {
   两: "兩",
   両: "兩",
   拣: "揀",
-  婆: "婆",
   猪: "豬",
+  窝: "窩",
+  腊: "臘",
+  肠: "腸",
+  蚝: "蠔",
+  贝: "貝",
+  虾: "蝦",
+  龙: "龍",
+  叶: "葉",
+  类: "類",
+  条: "條",
+  只: "隻",
+  湿: "濕",
+  饰: "飾",
+  厨: "廚",
+  酱: "醬",
+  礼: "禮",
+  铁: "鐵",
+  观: "觀",
+  浓: "濃",
+  寿: "壽",
+  贵: "貴",
+  芧: "茅",
+  补: "補",
+  鸳: "鴛",
+  鸯: "鴦",
 };
 
 function normalizeCjkText(input: string): string {
@@ -90,13 +121,19 @@ function diceSimilarity(a: string, b: string): number {
 
 function scoreSkuCandidate(item: OcrRawItem, sku: Sku): number {
   const skuNorm = normalizeCjkText(sku.name);
+  const skuCodeNorm = normalizeCjkText(sku.itemCode);
   const queryCombined = normalizeCjkText(
     `${item.name_normalized}${item.spec ?? ""}`
   );
   const queryNorm = normalizeCjkText(item.name_normalized);
   const queryRaw = normalizeCjkText(item.name_raw);
 
-  if (skuNorm === queryCombined || skuNorm === queryNorm || skuNorm === queryRaw) {
+  if (
+    skuNorm === queryCombined ||
+    skuNorm === queryNorm ||
+    skuNorm === queryRaw ||
+    skuCodeNorm === queryRaw
+  ) {
     return 1.0;
   }
 
@@ -136,10 +173,6 @@ export interface SkuMatchResult {
   matchConfidence: number;
 }
 
-/**
- * Matches a single OCR invoice item against current system SKUs.
- * Ambiguous or low-confidence matches stay `null` so the manager picks explicitly.
- */
 export function matchSkuForOcrItem(item: OcrRawItem, skus: Sku[]): SkuMatchResult {
   if (skus.length === 0) {
     return { sku: null, matchConfidence: 0 };
@@ -178,11 +211,6 @@ export function mapOcrCategory(category: OcrCategory): Category | null {
   return OCR_CATEGORY_TO_SYSTEM[category];
 }
 
-/**
- * Parses raw LLM JSON (from prompts/ocr.md) with strict Zod validation,
- * verifies line/total arithmetic, normalizes/converts HK dried seafood units,
- * matches system SKUs, and flags price spikes (> 1%).
- */
 export function mapOcrRawToReview(
   rawInput: unknown,
   skus: Sku[]
@@ -235,7 +263,6 @@ export function buildOcrReviewPayload(
     const mappedCategory = mapOcrCategory(item.category);
     const { sku, matchConfidence } = matchSkuForOcrItem(item, skus);
 
-    // 1. Verify line arithmetic on raw invoice figures
     let lineMathOk = true;
     if (item.qty === null || item.unit_price === null) {
       lineMathOk = false;
@@ -251,7 +278,6 @@ export function buildOcrReviewPayload(
       }
     }
 
-    // 2. Unit conversion when matched to a system SKU
     let qty = item.qty;
     let unit = normalizeUnit(item.unit) ?? "斤";
     let unitPrice = item.unit_price;
@@ -277,7 +303,6 @@ export function buildOcrReviewPayload(
       }
     }
 
-    // 3. Determine effective line subtotal
     const subtotal =
       item.subtotal !== null
         ? Math.round(item.subtotal)
@@ -289,7 +314,6 @@ export function buildOcrReviewPayload(
       computedTotal += subtotal;
     }
 
-    // 4. Historical unit price comparison (only when units are compatible)
     let previousUnitPrice: number | null = null;
     let priceDiffRatio: number | null = null;
     let spike = false;
@@ -338,7 +362,6 @@ export function buildOcrReviewPayload(
     };
   });
 
-  // 5. Verify total sum against invoice total
   let sumMatchesTotal = true;
   if (raw.total.value !== null && lines.length > 0) {
     if (!isCloseMoney(raw.total.value, computedTotal, 2)) {

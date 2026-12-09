@@ -2,7 +2,7 @@ import express from "express";
 import {
   claimDemoCredentialsSchema,
   loginRequestSchema,
-} from "../../src/lib/schemas.js";
+} from "../../src/lib/schemas.ts";
 import {
   authenticateStaff,
   buildClearSessionCookie,
@@ -10,12 +10,12 @@ import {
   claimFirstRunCredentials,
   isFirstRunSetupNeeded,
   signSessionToken,
-} from "../auth.js";
+} from "../auth.ts";
 import {
   getAuthenticatedUser,
   loginRateLimiter,
   verifyCsrfRequest,
-} from "../middleware.js";
+} from "../middleware.ts";
 
 function formatZodError(issues: { message: string }[]): string {
   return issues[0]?.message || "輸入資料格式不正確";

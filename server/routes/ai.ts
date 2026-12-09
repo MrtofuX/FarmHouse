@@ -1,14 +1,14 @@
 import express from "express";
 import multer from "multer";
-import { chatRequestSchema } from "../../src/lib/schemas.js";
+import { chatRequestSchema } from "../../src/lib/schemas.ts";
 import {
   LlmNotConfiguredError,
   OcrValidationError,
   runInvoiceOcr,
   streamInventoryChat,
-} from "../llm.js";
-import { aiGuard } from "../middleware.js";
-import type { InventoryRepository } from "../repository.js";
+} from "../llm.ts";
+import { aiGuard } from "../middleware.ts";
+import type { InventoryRepository } from "../repository.ts";
 
 const upload = multer({
   storage: multer.memoryStorage(),

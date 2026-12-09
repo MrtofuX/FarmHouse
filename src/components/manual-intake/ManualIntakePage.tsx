@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Check, Plus, Trash2 } from "lucide-react";
+import { ArrowLeft, Check, Plus, Trash2 } from "lucide-react";
 import {
   formatHKD,
   formatPercent,
@@ -9,7 +9,8 @@ import {
   round2,
 } from "../../lib/calc";
 import { offsetDateIsoHK } from "../../lib/date";
-import { CATEGORIES, newSkuInputSchema, UNITS } from "../../lib/schemas";
+import type { AppRoute } from "../../lib/router";
+import { CATEGORIES, CATEGORY_META, newSkuInputSchema, UNITS } from "../../lib/schemas";
 import type { Category, IntakeLine, Unit } from "../../lib/schemas";
 import { useInventoryStore } from "../../lib/store";
 import { PageHeader } from "../ui/PageHeader";
@@ -25,7 +26,11 @@ interface StagedLine extends IntakeLine {
   category: Category;
 }
 
-export function ManualIntakePage() {
+interface ManualIntakePageProps {
+  onNavigate: (route: AppRoute) => void;
+}
+
+export function ManualIntakePage({ onNavigate }: ManualIntakePageProps) {
   const skus = useInventoryStore((s) => s.skus);
   const suppliers = useInventoryStore((s) => s.suppliers);
   const addIntake = useInventoryStore((s) => s.addIntake);
@@ -50,15 +55,17 @@ export function ManualIntakePage() {
 
   // New SKU inline form fields
   const [newName, setNewName] = useState("");
-  const [newUnit, setNewUnit] = useState<Unit>("斤");
-  const [newMinQty, setNewMinQty] = useState("4");
-  const [newYieldStd, setNewYieldStd] = useState("2.5");
+  const [newUnit, setNewUnit] = useState<Unit>(CATEGORY_META["鮑魚"].defaultUnit);
+  const [newMinQty, setNewMinQty] = useState("0");
+  const [newYieldStd, setNewYieldStd] = useState(
+    String(CATEGORY_META["鮑魚"].defaultYieldStd)
+  );
 
   // Section 3: Qty & Unit Price
   const [qtyStr, setQtyStr] = useState("1.0");
   const [priceStr, setPriceStr] = useState(() => {
     const first = skus.find((s) => s.category === "鮑魚");
-    return first ? String(first.unitPrice) : "";
+    return first && first.unitPrice > 0 ? String(first.unitPrice) : "";
   });
 
   // Batch staging queue
@@ -66,14 +73,16 @@ export function ManualIntakePage() {
   const [formError, setFormError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Reconcile selectedSkuId if server sync or demo reset removes a previously created SKU
+  // Reconcile selectedSkuId if server sync or reset removes a previously created SKU
   useEffect(() => {
     if (selectedSkuId === NEW_SKU_VALUE) return;
     const stillExists = categorySkus.some((s) => s.id === selectedSkuId);
     if (!stillExists) {
       if (categorySkus.length > 0) {
         setSelectedSkuId(categorySkus[0].id);
-        setPriceStr(String(categorySkus[0].unitPrice));
+        setPriceStr(
+          categorySkus[0].unitPrice > 0 ? String(categorySkus[0].unitPrice) : ""
+        );
       } else {
         setSelectedSkuId(NEW_SKU_VALUE);
         setPriceStr("");
@@ -108,10 +117,13 @@ export function ManualIntakePage() {
   const handleCategoryChange = (nextCategory: Category) => {
     setCategory(nextCategory);
     setFormError(null);
+    const meta = CATEGORY_META[nextCategory];
+    setNewUnit(meta.defaultUnit);
+    setNewYieldStd(String(meta.defaultYieldStd));
     const matching = skus.filter((s) => s.category === nextCategory);
     if (matching.length > 0) {
       setSelectedSkuId(matching[0].id);
-      setPriceStr(String(matching[0].unitPrice));
+      setPriceStr(matching[0].unitPrice > 0 ? String(matching[0].unitPrice) : "");
     } else {
       setSelectedSkuId(NEW_SKU_VALUE);
       setPriceStr("");
@@ -127,7 +139,7 @@ export function ManualIntakePage() {
     }
     const found = skus.find((s) => s.id === nextId);
     if (found) {
-      setPriceStr(String(found.unitPrice));
+      setPriceStr(found.unitPrice > 0 ? String(found.unitPrice) : "");
     }
   };
 
@@ -136,7 +148,7 @@ export function ManualIntakePage() {
   const validCurrentNumbers =
     Number.isFinite(qtyNum) && qtyNum > 0 && Number.isFinite(priceNum) && priceNum > 0;
 
-  const currentSubtotal = validCurrentNumbers ? Math.round(qtyNum * priceNum) : 0;
+  const currentSubtotal = validCurrentNumbers ? round2(qtyNum * priceNum) : 0;
   const currentUnit: Unit = isCreatingNew ? newUnit : activeSku?.unit ?? "斤";
   const priceSpike =
     !isCreatingNew && activeSku && validCurrentNumbers
@@ -174,7 +186,7 @@ export function ManualIntakePage() {
 
       const created = await createSku({
         ...parsed.data,
-        unitPrice: Math.round(priceNum),
+        unitPrice: round2(priceNum),
         initialQty: 0,
       });
 
@@ -188,7 +200,7 @@ export function ManualIntakePage() {
         category: created.category,
         unit: created.unit,
         qty: round2(qtyNum),
-        unitPrice: Math.round(priceNum),
+        unitPrice: round2(priceNum),
         confidence: 1,
       };
     }
@@ -205,7 +217,7 @@ export function ManualIntakePage() {
       category: activeSku.category,
       unit: activeSku.unit,
       qty: round2(qtyNum),
-      unitPrice: Math.round(priceNum),
+      unitPrice: round2(priceNum),
       confidence: 1,
     };
   };
@@ -257,7 +269,7 @@ export function ManualIntakePage() {
     }
   };
 
-  const stagedTotal = Math.round(
+  const stagedTotal = round2(
     stagedLines.reduce((sum, l) => sum + l.qty * l.unitPrice, 0)
   );
 
@@ -266,6 +278,16 @@ export function ManualIntakePage() {
       <PageHeader
         title="手動入貨"
         subtitle="透過下拉選單快速登記日常補貨或廚房調撥，支援即場建立全新品項與批量入庫"
+        action={
+          <button
+            type="button"
+            onClick={() => onNavigate("/intake")}
+            className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-sm font-medium text-stone-700 bg-white hover:bg-stone-100 border border-stone-300 rounded-sm transition-colors whitespace-nowrap"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>返回影相入貨</span>
+          </button>
+        }
       />
 
       {formError && (
@@ -345,7 +367,7 @@ export function ManualIntakePage() {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
             <div>
               <label htmlFor="manual-category" className="block text-xs text-stone-600 mb-1.5">
-                乾貨類別
+                貨品種類
               </label>
               <select
                 id="manual-category"
@@ -373,7 +395,7 @@ export function ManualIntakePage() {
               >
                 {categorySkus.map((sku) => (
                   <option key={sku.id} value={sku.id}>
-                    {sku.name}（現存 {formatWeight(sku.theoreticalQty)} {sku.unit}）
+                    {sku.itemCode} · {sku.name}（現存 {formatWeight(sku.theoreticalQty)} {sku.unit}）
                   </option>
                 ))}
                 <option value={NEW_SKU_VALUE}>＋ 新增品項…</option>
@@ -496,9 +518,9 @@ export function ManualIntakePage() {
               <input
                 id="manual-price"
                 type="number"
-                inputMode="numeric"
+                inputMode="decimal"
                 step="any"
-                min="1"
+                min="0.01"
                 value={priceStr}
                 onChange={(e) => setPriceStr(e.target.value)}
                 placeholder="輸入港幣單價"
@@ -506,7 +528,9 @@ export function ManualIntakePage() {
               />
               {activeSku && (
                 <div className="text-xs text-stone-500 tabular-nums">
-                  上次入貨單價：{formatHKD(activeSku.unitPrice)}／{activeSku.unit}
+                  {activeSku.unitPrice > 0
+                    ? `上次入貨單價：${formatHKD(activeSku.unitPrice)}／${activeSku.unit}`
+                    : "尚未錄入參考單價（入貨後將自動更新）"}
                 </div>
               )}
               {priceSpike && activeSku && (

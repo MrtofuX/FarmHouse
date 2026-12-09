@@ -5,6 +5,7 @@ import { LoginPage } from "./components/auth/LoginPage";
 import { StockCountPage } from "./components/count/StockCountPage";
 import { DashboardPage } from "./components/dashboard/DashboardPage";
 import { OcrIntakePage } from "./components/intake/OcrIntakePage";
+import { InventoryTablePage } from "./components/inventory/InventoryTablePage";
 import { AppShell } from "./components/layout/AppShell";
 import { ManualIntakePage } from "./components/manual-intake/ManualIntakePage";
 import { SoakPage } from "./components/soak/SoakPage";
@@ -44,14 +45,16 @@ export default function App() {
     switch (route) {
       case "/":
         return <DashboardPage onNavigate={navigate} />;
+      case "/inventory":
+        return <InventoryTablePage />;
       case "/intake":
-        return <OcrIntakePage />;
+        return <OcrIntakePage onNavigate={navigate} />;
       case "/manual-intake":
-        return <ManualIntakePage />;
+        return <ManualIntakePage onNavigate={navigate} />;
       case "/soak":
-        return <SoakPage />;
+        return <SoakPage onNavigate={navigate} />;
       case "/count":
-        return <StockCountPage />;
+        return <StockCountPage onNavigate={navigate} />;
       case "/assistant":
         return <AssistantPage />;
     }

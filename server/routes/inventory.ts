@@ -5,14 +5,15 @@ import {
   finishSoakRequestSchema,
   startSoakRequestSchema,
   submitStockCountRequestSchema,
-} from "../../src/lib/schemas.js";
-import { isLlmConfigured } from "../config.js";
+  updateSkuRequestSchema,
+} from "../../src/lib/schemas.ts";
+import { isLlmConfigured } from "../config.ts";
 import {
   requireAuth,
   requireRole,
   verifyCsrfRequest,
-} from "../middleware.js";
-import type { InventoryRepository } from "../repository.js";
+} from "../middleware.ts";
+import type { InventoryRepository } from "../repository.ts";
 
 function formatZodError(issues: { message: string }[]): string {
   return issues[0]?.message || "輸入資料格式不正確";
@@ -27,7 +28,7 @@ export function createInventoryRouter(repo: InventoryRepository): express.Router
       const version = await repo.getVersion();
       res.status(200).json({
         ok: true,
-        storage: "memory-seed",
+        storage: repo.storageType,
         version,
         llmConfigured: isLlmConfigured(),
       });
@@ -72,6 +73,33 @@ export function createInventoryRouter(repo: InventoryRepository): express.Router
     }
   });
 
+  // PATCH /api/skus/:id (inline edit qty, unitPrice, minQty, unit, name, category)
+  router.patch(
+    "/skus/:id",
+    requireAuth,
+    verifyCsrfRequest,
+    async (req, res, next) => {
+      const skuId = String(req.params.id ?? "").trim();
+      if (!skuId) {
+        res.status(400).json({ error: "缺少品項編號" });
+        return;
+      }
+
+      const parsed = updateSkuRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: formatZodError(parsed.error.issues) });
+        return;
+      }
+
+      try {
+        const result = await repo.updateSku(skuId, parsed.data);
+        res.status(200).json(result);
+      } catch (err) {
+        next(err);
+      }
+    }
+  );
+
   // POST /api/intakes
   router.post("/intakes", requireAuth, verifyCsrfRequest, async (req, res, next) => {
     const parsed = createIntakeRequestSchema.safeParse(req.body);
@@ -115,25 +143,26 @@ export function createInventoryRouter(repo: InventoryRepository): express.Router
     requireAuth,
     verifyCsrfRequest,
     async (req, res, next) => {
-    const batchId = String(req.params.id ?? "").trim();
-    if (!batchId) {
-      res.status(400).json({ error: "缺少浸發批次編號" });
-      return;
-    }
+      const batchId = String(req.params.id ?? "").trim();
+      if (!batchId) {
+        res.status(400).json({ error: "缺少浸發批次編號" });
+        return;
+      }
 
-    const parsed = finishSoakRequestSchema.safeParse(req.body);
-    if (!parsed.success) {
-      res.status(400).json({ error: formatZodError(parsed.error.issues) });
-      return;
-    }
+      const parsed = finishSoakRequestSchema.safeParse(req.body);
+      if (!parsed.success) {
+        res.status(400).json({ error: formatZodError(parsed.error.issues) });
+        return;
+      }
 
-    try {
-      const result = await repo.finishSoak(batchId, parsed.data.wetWeight);
-      res.status(200).json(result);
-    } catch (err) {
-      next(err);
+      try {
+        const result = await repo.finishSoak(batchId, parsed.data.wetWeight);
+        res.status(200).json(result);
+      } catch (err) {
+        next(err);
+      }
     }
-  });
+  );
 
   // POST /api/counts
   router.post("/counts", requireAuth, verifyCsrfRequest, async (req, res, next) => {
@@ -144,27 +173,41 @@ export function createInventoryRouter(repo: InventoryRepository): express.Router
     }
 
     try {
-      const result = await repo.submitStockCount(parsed.data.items, parsed.data.date);
+      const result = await repo.submitStockCount(
+        parsed.data.items,
+        parsed.data.date,
+        parsed.data.syncTheoretical
+      );
       res.status(201).json(result);
     } catch (err) {
       next(err);
     }
   });
 
-  // POST /api/demo/reset (manager role only)
+  // POST /api/demo/reset (manager role only; guarded when connected to live Postgres)
   router.post(
     "/demo/reset",
     requireAuth,
     verifyCsrfRequest,
     requireRole("manager"),
-    async (_req, res, next) => {
-    try {
-      const snapshot = await repo.resetDemoData();
-      res.status(200).json(snapshot);
-    } catch (err) {
-      next(err);
+    async (req, res, next) => {
+      try {
+        if (
+          repo.storageType === "postgres" &&
+          req.body?.confirmLiveReset !== true
+        ) {
+          res.status(400).json({
+            error: "目前連接正式 PostgreSQL 資料庫，重設前必須明確確認",
+          });
+          return;
+        }
+        const snapshot = await repo.resetDemoData();
+        res.status(200).json(snapshot);
+      } catch (err) {
+        next(err);
+      }
     }
-  });
+  );
 
   return router;
 }

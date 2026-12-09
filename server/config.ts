@@ -24,13 +24,53 @@ const ONE_HOUR_MS = 60 * 60 * 1000;
 // Ephemeral per-process fallback signing key when AUTH_SECRET is not set in env
 const EPHEMERAL_AUTH_SECRET = crypto.randomBytes(32).toString("hex");
 
+function parseCliPort(argv: string[]): number | null {
+  for (let i = 0; i < argv.length; i += 1) {
+    const arg = argv[i];
+    if (arg === "--port" || arg === "-p") {
+      const next = Number(argv[i + 1]);
+      if (Number.isInteger(next) && next > 0 && next <= 65535) {
+        return next;
+      }
+    } else if (arg.startsWith("--port=")) {
+      const next = Number(arg.slice("--port=".length));
+      if (Number.isInteger(next) && next > 0 && next <= 65535) {
+        return next;
+      }
+    }
+  }
+  return null;
+}
+
+export function resolvePort(
+  argv: string[] = process.argv.slice(2),
+  env: NodeJS.ProcessEnv = process.env
+): number {
+  const cliPort = parseCliPort(argv);
+  if (cliPort !== null) {
+    return cliPort;
+  }
+
+  const envPort = Number(env.PORT);
+  const isProd = env.NODE_ENV === "production";
+  if (Number.isInteger(envPort) && envPort > 0 && envPort <= 65535) {
+    // In dev containers, nginx occupies PORT=8080 and proxies to the dev server on 3000.
+    if (!isProd && envPort === 8080) {
+      return 3000;
+    }
+    return envPort;
+  }
+
+  return 3000;
+}
+
 export function getServerConfig(): ServerConfig {
-  const port = Number(process.env.PORT || 3000);
+  const port = resolvePort();
   const rawLimit = Number(process.env.RATE_LIMIT_PER_SESSION || 30);
   const envAuthSecret = (process.env.AUTH_SECRET ?? "").trim();
 
   return {
-    port: Number.isFinite(port) && port > 0 ? port : 3000,
+    port,
     arkApiKey: (process.env.ARK_API_KEY ?? "").trim(),
     arkModel: (process.env.ARK_MODEL ?? "").trim(),
     arkBaseUrl: (process.env.ARK_BASE_URL ?? "").trim() || DEFAULT_ARK_BASE_URL,

@@ -1,5 +1,6 @@
 import {
   abnormalSoakBatches,
+  accountTotals,
   categoryTotals,
   isLowStock,
   isYieldAbnormal,
@@ -11,28 +12,38 @@ import {
   varianceQty,
   varianceValue,
   yieldRate,
-} from "../src/lib/calc.js";
-import type { InventoryState } from "../src/lib/schemas.js";
+} from "../src/lib/calc.ts";
+import type { InventoryState } from "../src/lib/schemas.ts";
 
 export interface ChatContextDocument {
   note: string;
   summary: {
     totalStockValueHKD: number;
     totalItems: number;
+    pricedItems: number;
     lowStockCount: number;
     abnormalSoakCount: number;
     latestCountDate: string | null;
     latestCountTotalVarianceHKD: number;
   };
+  accountSummary: {
+    accountId: string;
+    description: string;
+    totalValueHKD: number;
+    itemCount: number;
+  }[];
   categorySummary: {
     category: string;
+    accountId: string;
     totalValueHKD: number;
     itemCount: number;
   }[];
   items: {
     id: string;
+    itemCode: string;
     name: string;
     category: string;
+    accountId: string;
     unit: string;
     theoreticalQty: number;
     minQty: number;
@@ -90,17 +101,12 @@ export interface ChatContextDocument {
   }[];
 }
 
-/**
- * Builds a compact, pre-calculated inventory context JSON from server-authoritative state
- * so the LLM can answer stock, yield, variance, intake cost trend, and chart queries accurately.
- */
 export function buildChatContext(state: InventoryState): ChatContextDocument {
   const skuMap = new Map(state.skus.map((s) => [s.id, s]));
   const latestCount = state.counts[0];
   const lowItems = lowStockSkus(state.skus);
   const abnormalBatches = abnormalSoakBatches(state.soaks, state.skus);
 
-  // Map each skuId to its most recent intake line (intakes are ordered newest-first)
   const latestIntakeBySku = new Map<
     string,
     { date: string; qty: number; unitPrice: number }
@@ -121,8 +127,10 @@ export function buildChatContext(state: InventoryState): ChatContextDocument {
     const lastIntake = latestIntakeBySku.get(sku.id);
     return {
       id: sku.id,
+      itemCode: sku.itemCode,
       name: sku.name,
       category: sku.category,
+      accountId: sku.accountId,
       unit: sku.unit,
       theoreticalQty: sku.theoreticalQty,
       minQty: sku.minQty,
@@ -197,17 +205,25 @@ export function buildChatContext(state: InventoryState): ChatContextDocument {
   }
 
   return {
-    note: "以下為農圃飯店示範庫存數據（假設值），金額單位為港幣 HKD。面向用家回覆統一稱呼為「品項」，切勿顯示英文 SKU。",
+    note: "以下為農圃飯店即時庫存數據（涵蓋11類貨品及14個會計科目），金額單位為港幣 HKD。面向用家回覆統一稱呼為「品項」，切勿顯示英文 SKU。",
     summary: {
       totalStockValueHKD: totalStockValue(state.skus),
       totalItems: state.skus.length,
+      pricedItems: state.skus.filter((s) => s.unitPrice > 0).length,
       lowStockCount: lowItems.length,
       abnormalSoakCount: abnormalBatches.length,
       latestCountDate: latestCount?.date ?? null,
       latestCountTotalVarianceHKD: totalVarianceValue(state.skus, latestCount),
     },
+    accountSummary: accountTotals(state.skus).map((a) => ({
+      accountId: a.accountId,
+      description: a.description,
+      totalValueHKD: a.value,
+      itemCount: a.count,
+    })),
     categorySummary: categoryTotals(state.skus).map((c) => ({
       category: c.category,
+      accountId: c.accountId,
       totalValueHKD: c.value,
       itemCount: c.count,
     })),
@@ -229,10 +245,6 @@ function replaceLast(haystack: string, needle: string, replacement: string): str
   return haystack.slice(0, idx) + replacement + haystack.slice(idx + needle.length);
 }
 
-/**
- * Injects `today` (YYYY-MM-DD) and server inventory JSON into prompts/chat.md.
- * Replaces ONLY the trailing template slots so inline rule references like `{{CONTEXT}}` stay intact.
- */
 export function renderChatSystemPrompt(
   template: string,
   today: string,

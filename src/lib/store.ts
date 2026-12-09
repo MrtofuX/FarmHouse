@@ -13,6 +13,7 @@ import type {
   SoakBatch,
   StockCount,
   StockCountItem,
+  UpdateSkuRequest,
 } from "./schemas";
 
 export type AuthStatus = "loading" | "authenticated" | "unauthenticated";
@@ -24,6 +25,7 @@ export interface AuthActionResult {
 
 export interface InventoryStoreState {
   version: number;
+  storage: "postgres" | "memory-seed";
   skus: Sku[];
   soaks: SoakBatch[];
   counts: StockCount[];
@@ -31,7 +33,6 @@ export interface InventoryStoreState {
   monthlyUsage: MonthlyUsagePoint[];
   suppliers: string[];
 
-  // Ephemeral session & auth UI state (kept in JS memory only; never persisted to localStorage)
   authStatus: AuthStatus;
   currentUser: AuthUser | null;
   needsSetup: boolean;
@@ -40,7 +41,6 @@ export interface InventoryStoreState {
   fallbackNotice: string | null;
   isSyncing: boolean;
 
-  // Auth lifecycle actions
   checkAuth: () => Promise<void>;
   login: (username: string, password: string) => Promise<AuthActionResult>;
   claimDemoCredentials: (
@@ -50,7 +50,6 @@ export interface InventoryStoreState {
   logout: () => Promise<void>;
   handleSessionExpired: (notice?: string) => void;
 
-  // Server sync & CRUD actions
   syncFromServer: (opts?: { force?: boolean }) => Promise<void>;
   addIntake: (payload: {
     supplier: string;
@@ -62,20 +61,22 @@ export interface InventoryStoreState {
   createSku: (
     input: NewSkuInput & { unitPrice: number; initialQty?: number }
   ) => Promise<Sku>;
+  updateSku: (skuId: string, patch: UpdateSkuRequest) => Promise<Sku>;
   startSoak: (skuId: string, dryWeight: number) => Promise<SoakBatch | null>;
   finishSoak: (batchId: string, wetWeight: number) => Promise<boolean>;
   submitStockCount: (
     items: StockCountItem[],
-    date?: string
+    date?: string,
+    syncTheoretical?: boolean
   ) => Promise<StockCount>;
-  resetDemoData: () => Promise<boolean>;
+  resetDemoData: (confirmLiveReset?: boolean) => Promise<boolean>;
 
   showToast: (message: string) => void;
   clearToast: () => void;
   setFallbackNotice: (notice: string | null) => void;
 }
 
-const PERSIST_STORAGE_KEY = "farmhouse-inventory-v2";
+const PERSIST_STORAGE_KEY = "farmhouse-inventory-v3";
 const initialSnapshot = inventoryRepository.getInitialSnapshot();
 
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
@@ -95,6 +96,7 @@ function cleanInventorySlice() {
   const snap = inventoryRepository.getInitialSnapshot();
   return {
     version: snap.version,
+    storage: snap.storage ?? ("memory-seed" as const),
     skus: snap.skus,
     soaks: snap.soaks,
     counts: snap.counts,
@@ -108,6 +110,7 @@ export const useInventoryStore = create<InventoryStoreState>()(
   persist(
     (set, get) => ({
       version: initialSnapshot.version,
+      storage: initialSnapshot.storage ?? "memory-seed",
       skus: initialSnapshot.skus,
       soaks: initialSnapshot.soaks,
       counts: initialSnapshot.counts,
@@ -249,7 +252,6 @@ export const useInventoryStore = create<InventoryStoreState>()(
         try {
           const since = opts?.force ? undefined : get().version;
           const result = await inventoryRepository.fetchInventory(since);
-          // Discard stale response if a local mutation ran while this poll was in flight
           if (startEpoch !== mutationEpoch || get().authStatus !== "authenticated") {
             return;
           }
@@ -261,6 +263,7 @@ export const useInventoryStore = create<InventoryStoreState>()(
             }
             set({
               version: state.version,
+              storage: state.storage ?? "memory-seed",
               skus: state.skus,
               soaks: state.soaks,
               counts: state.counts,
@@ -273,7 +276,6 @@ export const useInventoryStore = create<InventoryStoreState>()(
           if (err instanceof ApiRequestError && err.status === 401) {
             get().handleSessionExpired("登入已逾時，請重新登入");
           }
-          // Keep current cached state cleanly if transient network blips occur
         } finally {
           syncInFlight = false;
           set({ isSyncing: false });
@@ -293,11 +295,12 @@ export const useInventoryStore = create<InventoryStoreState>()(
               rawName: l.rawName,
               qty: round2(l.qty),
               unit: l.unit,
-              unitPrice: Math.round(l.unitPrice),
+              unitPrice: round2(l.unitPrice),
               confidence: l.confidence,
               ...(matchedSku
                 ? {
                     skuSnapshot: {
+                      itemCode: matchedSku.itemCode,
                       name: matchedSku.name,
                       category: matchedSku.category,
                       unit: matchedSku.unit,
@@ -341,13 +344,14 @@ export const useInventoryStore = create<InventoryStoreState>()(
       createSku: async (input) => {
         try {
           const res = await inventoryRepository.createSku({
+            itemCode: input.itemCode?.trim() || undefined,
             name: input.name.trim(),
             category: input.category,
             unit: input.unit,
             minQty: round2(input.minQty),
             yieldStd: round2(input.yieldStd),
             headCount: input.headCount,
-            unitPrice: Math.max(0, Math.round(input.unitPrice)),
+            unitPrice: Math.max(0, round2(input.unitPrice)),
             initialQty: round2(input.initialQty ?? 0),
           });
 
@@ -377,6 +381,23 @@ export const useInventoryStore = create<InventoryStoreState>()(
             };
           });
 
+          return res.sku;
+        } catch (err) {
+          if (err instanceof ApiRequestError && err.status === 401) {
+            get().handleSessionExpired("登入已逾時，請重新登入");
+          }
+          throw err;
+        }
+      },
+
+      updateSku: async (skuId, patch) => {
+        try {
+          const res = await inventoryRepository.updateSku(skuId, patch);
+          mutationEpoch += 1;
+          set((state) => ({
+            version: res.version,
+            skus: state.skus.map((s) => (s.id === skuId ? res.sku : s)),
+          }));
           return res.sku;
         } catch (err) {
           if (err instanceof ApiRequestError && err.status === 401) {
@@ -422,7 +443,7 @@ export const useInventoryStore = create<InventoryStoreState>()(
         }
       },
 
-      submitStockCount: async (items, date) => {
+      submitStockCount: async (items, date, syncTheoretical = false) => {
         const sanitized = items
           .filter((item) => Number.isFinite(item.actualQty) && item.actualQty >= 0)
           .map((item) => ({
@@ -433,12 +454,14 @@ export const useInventoryStore = create<InventoryStoreState>()(
         try {
           const res = await inventoryRepository.submitStockCount(
             sanitized,
-            date || todayIsoHK()
+            date || todayIsoHK(),
+            syncTheoretical
           );
 
           mutationEpoch += 1;
           set((state) => ({
             version: res.version,
+            skus: res.skus ?? state.skus,
             counts: [res.count, ...state.counts],
           }));
 
@@ -451,12 +474,13 @@ export const useInventoryStore = create<InventoryStoreState>()(
         }
       },
 
-      resetDemoData: async () => {
+      resetDemoData: async (confirmLiveReset = false) => {
         try {
-          const fresh = await inventoryRepository.resetDemoData();
+          const fresh = await inventoryRepository.resetDemoData(confirmLiveReset);
           mutationEpoch += 1;
           set({
             version: fresh.version,
+            storage: fresh.storage ?? "memory-seed",
             skus: fresh.skus,
             soaks: fresh.soaks,
             counts: fresh.counts,
@@ -465,7 +489,7 @@ export const useInventoryStore = create<InventoryStoreState>()(
             suppliers: fresh.suppliers,
             fallbackNotice: null,
           });
-          get().showToast("已還原全部示範數據");
+          get().showToast("已還原初始 59 個品項清單");
           return true;
         } catch (err) {
           if (err instanceof ApiRequestError && err.status === 401) {
@@ -473,11 +497,11 @@ export const useInventoryStore = create<InventoryStoreState>()(
             return false;
           }
           if (err instanceof ApiRequestError && err.status === 403) {
-            get().showToast("只有經理帳戶可重設示範數據");
+            get().showToast("只有經理帳戶可重設初始清單");
             return false;
           }
           get().showToast(
-            err instanceof Error ? err.message : "重設示範數據失敗，請稍後再試"
+            err instanceof Error ? err.message : "重設初始清單失敗，請稍後再試"
           );
           return false;
         }
@@ -504,6 +528,7 @@ export const useInventoryStore = create<InventoryStoreState>()(
       name: PERSIST_STORAGE_KEY,
       partialize: (state) => ({
         version: state.version,
+        storage: state.storage,
         skus: state.skus,
         soaks: state.soaks,
         counts: state.counts,

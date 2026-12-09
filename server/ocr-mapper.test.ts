@@ -2,7 +2,14 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { SEED_SKUS } from "../src/lib/data/seed";
 import { mapOcrRawToReview, matchSkuForOcrItem } from "./ocr-mapper";
-import type { OcrRawOutput } from "../src/lib/schemas";
+import type { OcrRawOutput, Sku } from "../src/lib/schemas";
+
+const pricedSeedSkus: Sku[] = SEED_SKUS.map((s) => {
+  if (s.id === "sku-005") return { ...s, unitPrice: 6800 };
+  if (s.id === "sku-018") return { ...s, unitPrice: 3800 };
+  if (s.id === "sku-019") return { ...s, unitPrice: 2850 };
+  return s;
+});
 
 test("mapOcrRawToReview handles non-invoice photos cleanly without 422", () => {
   const raw: OcrRawOutput = {
@@ -16,7 +23,7 @@ test("mapOcrRawToReview handles non-invoice photos cleanly without 422", () => {
     warnings: [],
   };
 
-  const result = mapOcrRawToReview(raw, SEED_SKUS);
+  const result = mapOcrRawToReview(raw, pricedSeedSkus);
   assert.equal(result.ok, true);
   if (!result.ok) return;
   assert.equal(result.data.isInvoice, false);
@@ -25,7 +32,10 @@ test("mapOcrRawToReview handles non-invoice photos cleanly without 422", () => {
   assert.match(result.data.warnings[0], /唔係送貨單/);
 });
 
-test("mapOcrRawToReview matches SKUs, converts HK 兩 to 斤, and flags price spike", () => {
+test("mapOcrRawToReview matches real CSV SKUs, converts HK 両 to 斤, and flags price spike", () => {
+  const sku005 = pricedSeedSkus.find((s) => s.id === "sku-005")!;
+  const sku018 = pricedSeedSkus.find((s) => s.id === "sku-018")!;
+
   const raw: OcrRawOutput = {
     is_invoice: true,
     supplier: { value: "永利海味批發", confidence: 0.95 },
@@ -34,25 +44,25 @@ test("mapOcrRawToReview matches SKUs, converts HK 兩 to 斤, and flags price sp
     items: [
       {
         line: 1,
-        name_raw: "南非鮑 20頭",
-        name_normalized: "南非乾鮑",
+        name_raw: sku005.name,
+        name_normalized: sku005.name,
         category: "abalone",
-        spec: "20頭",
+        spec: null,
         qty: 2,
-        unit: "斤",
+        unit: sku005.unit,
         unit_price: 6800,
         subtotal: 13600,
         confidence: { name: 0.95, qty: 0.96, unit_price: 0.95, subtotal: 0.95 },
       },
       {
         line: 2,
-        name_raw: "巴西頂級鱈魚膠",
-        name_normalized: "巴西鱈魚膠",
+        name_raw: sku018.name,
+        name_normalized: sku018.name,
         category: "fish_maw",
         spec: null,
         qty: 8,
         unit: "両",
-        unit_price: 250, // 250 * 16 = 4000 / 斤 vs seed 3800 (+5.26% spike!)
+        unit_price: 250, // 250 * 16 = 4000 / 斤 vs baseline 3800 (+5.26% spike!)
         subtotal: 2000,
         confidence: { name: 0.9, qty: 0.85, unit_price: 0.72, subtotal: 0.8 },
       },
@@ -62,7 +72,7 @@ test("mapOcrRawToReview matches SKUs, converts HK 兩 to 斤, and flags price sp
     warnings: [],
   };
 
-  const result = mapOcrRawToReview(raw, SEED_SKUS);
+  const result = mapOcrRawToReview(raw, pricedSeedSkus);
   assert.equal(result.ok, true);
   if (!result.ok) return;
 
@@ -72,13 +82,11 @@ test("mapOcrRawToReview matches SKUs, converts HK 兩 to 斤, and flags price sp
   assert.equal(checks.sumMatchesTotal, true);
   assert.equal(computedTotal, 15600);
 
-  // Line 1: South African 20-head abalone matched accurately
-  assert.equal(lines[0].skuId, "abalone-sa-20");
+  assert.equal(lines[0].skuId, "sku-005");
   assert.equal(lines[0].unitConverted, false);
   assert.equal(lines[0].isPriceSpike, false);
 
-  // Line 2: Brazil cod fish maw matched + 両 converted to 斤 + price spike flagged
-  assert.equal(lines[1].skuId, "maw-brazil-cod");
+  assert.equal(lines[1].skuId, "sku-018");
   assert.equal(lines[1].unitConverted, true);
   assert.equal(lines[1].rawQty, 8);
   assert.equal(lines[1].rawUnit, "両");
@@ -87,10 +95,12 @@ test("mapOcrRawToReview matches SKUs, converts HK 兩 to 斤, and flags price sp
   assert.equal(lines[1].unitPrice, 4000);
   assert.equal(lines[1].previousUnitPrice, 3800);
   assert.equal(lines[1].isPriceSpike, true);
-  assert.equal(lines[1].confidence, 0.72); // min(0.9, 0.85, 0.72)
+  assert.equal(lines[1].confidence, 0.72);
 });
 
 test("mapOcrRawToReview catches blurry null prices and arithmetic discrepancies", () => {
+  const sku019 = pricedSeedSkus.find((s) => s.id === "sku-019")!;
+
   const raw: OcrRawOutput = {
     is_invoice: true,
     supplier: { value: "同興參茸", confidence: 0.88 },
@@ -99,14 +109,14 @@ test("mapOcrRawToReview catches blurry null prices and arithmetic discrepancies"
     items: [
       {
         line: 1,
-        name_raw: "關東遼參",
-        name_normalized: "日本關東遼參",
+        name_raw: sku019.name,
+        name_normalized: sku019.name,
         category: "sea_cucumber",
         spec: null,
         qty: 2,
-        unit: "斤",
-        unit_price: 9800,
-        subtotal: 18000, // wrong math: should be 19600
+        unit: sku019.unit,
+        unit_price: 2850,
+        subtotal: 5000, // wrong math: should be 5700
         confidence: { name: 0.92, qty: 0.9, unit_price: 0.88, subtotal: 0.85 },
       },
       {
@@ -127,13 +137,13 @@ test("mapOcrRawToReview catches blurry null prices and arithmetic discrepancies"
     warnings: ["第2行單價第一位數字有污漬，睇唔到"],
   };
 
-  const result = mapOcrRawToReview(raw, SEED_SKUS);
+  const result = mapOcrRawToReview(raw, pricedSeedSkus);
   assert.equal(result.ok, true);
   if (!result.ok) return;
 
-  assert.equal(result.data.lines[0].skuId, "sc-jp-kanto");
+  assert.equal(result.data.lines[0].skuId, "sku-019");
   assert.equal(result.data.lines[0].lineMathOk, false);
-  // Generic "花膠" should not guess among the 3 fish maw SKUs
+  // Generic "花膠" should not guess among multiple fish maw SKUs
   assert.equal(result.data.lines[1].skuId, null);
   assert.equal(result.data.lines[1].unitPrice, null);
   assert.equal(result.data.checks.lineMathOk, false);
@@ -143,35 +153,36 @@ test("mapOcrRawToReview catches blurry null prices and arithmetic discrepancies"
   assert.ok(result.data.warnings.some((w) => w.includes("污漬")));
 });
 
-test("matchSkuForOcrItem prevents matching wrong head count abalone and ignores unknown other items", () => {
-  const wrongHead = matchSkuForOcrItem(
+test("matchSkuForOcrItem matches new categories (wine/tea) and ignores unknown other items", () => {
+  const wineSku = SEED_SKUS.find((s) => s.category === "酒類")!;
+  const matchedWine = matchSkuForOcrItem(
     {
       line: 1,
-      name_raw: "南非乾鮑 40頭",
-      name_normalized: "南非乾鮑",
-      category: "abalone",
-      spec: "40頭",
-      qty: 1,
-      unit: "斤",
-      unit_price: 4200,
-      subtotal: 4200,
+      name_raw: wineSku.name,
+      name_normalized: wineSku.name,
+      category: "wine",
+      spec: null,
+      qty: 2,
+      unit: "樽",
+      unit_price: 1800,
+      subtotal: 3600,
       confidence: { name: 0.9, qty: 0.9, unit_price: 0.9, subtotal: 0.9 },
     },
     SEED_SKUS
   );
-  assert.equal(wrongHead.sku, null);
+  assert.equal(matchedWine.sku?.id, wineSku.id);
 
   const otherItem = matchSkuForOcrItem(
     {
       line: 2,
-      name_raw: "日本宗谷元貝 M級",
-      name_normalized: "日本宗谷元貝",
+      name_raw: "完全無關的廚房雜項器皿",
+      name_normalized: "完全無關的廚房雜項器皿",
       category: "other",
-      spec: "M級",
-      qty: 1.5,
-      unit: "斤",
-      unit_price: 1480,
-      subtotal: 2220,
+      spec: null,
+      qty: 1,
+      unit: "件",
+      unit_price: 120,
+      subtotal: 120,
       confidence: { name: 0.85, qty: 0.9, unit_price: 0.9, subtotal: 0.9 },
     },
     SEED_SKUS

@@ -2,13 +2,12 @@ import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import {
   Camera,
-  ClipboardPlus,
-  Droplets,
   LayoutDashboard,
   LogOut,
   MessageSquare,
   RotateCcw,
   Scale,
+  TableProperties,
   User,
   X,
 } from "lucide-react";
@@ -24,12 +23,23 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { route: "/", label: "總覽", shortLabel: "總覽", icon: LayoutDashboard },
+  { route: "/inventory", label: "庫存總表", shortLabel: "總表", icon: TableProperties },
   { route: "/intake", label: "影相入貨", shortLabel: "入貨", icon: Camera },
-  { route: "/manual-intake", label: "手動入貨", shortLabel: "手動", icon: ClipboardPlus },
-  { route: "/soak", label: "浸發", shortLabel: "浸發", icon: Droplets },
-  { route: "/count", label: "盤點", shortLabel: "盤點", icon: Scale },
+  { route: "/count", label: "實物盤點", shortLabel: "盤點", icon: Scale },
   { route: "/assistant", label: "AI助手", shortLabel: "AI", icon: MessageSquare },
 ];
+
+const SUBPAGE_LABELS: Partial<Record<AppRoute, string>> = {
+  "/manual-intake": "手動入貨",
+  "/soak": "浸發管理",
+};
+
+function isNavRouteActive(itemRoute: AppRoute, currentRoute: AppRoute): boolean {
+  if (currentRoute === itemRoute) return true;
+  if (itemRoute === "/intake" && currentRoute === "/manual-intake") return true;
+  if (itemRoute === "/count" && currentRoute === "/soak") return true;
+  return false;
+}
 
 interface AppShellProps {
   currentRoute: AppRoute;
@@ -45,6 +55,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
 
   const authStatus = useInventoryStore((s) => s.authStatus);
   const currentUser = useInventoryStore((s) => s.currentUser);
+  const storage = useInventoryStore((s) => s.storage);
   const toastMessage = useInventoryStore((s) => s.toastMessage);
   const clearToast = useInventoryStore((s) => s.clearToast);
   const fallbackNotice = useInventoryStore((s) => s.fallbackNotice);
@@ -54,6 +65,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
   const logout = useInventoryStore((s) => s.logout);
 
   const isManager = currentUser?.role === "manager";
+  const isPostgres = storage === "postgres";
 
   useEffect(() => {
     setFallbackNotice(null);
@@ -91,7 +103,10 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
     };
   }, [authStatus, syncFromServer]);
 
-  const activeNav = NAV_ITEMS.find((item) => item.route === currentRoute) ?? NAV_ITEMS[0];
+  const activePageLabel =
+    SUBPAGE_LABELS[currentRoute] ??
+    NAV_ITEMS.find((item) => isNavRouteActive(item.route, currentRoute))?.label ??
+    NAV_ITEMS[0].label;
 
   const handleLinkClick = (e: React.MouseEvent<HTMLAnchorElement>, route: AppRoute) => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -103,7 +118,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
     if (isResetting || !isManager) return;
     setIsResetting(true);
     try {
-      const ok = await resetDemoData();
+      const ok = await resetDemoData(isPostgres);
       if (ok) {
         setConfirmResetOpen(false);
         setAccountSheetOpen(false);
@@ -122,6 +137,10 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
       setIsLoggingOut(false);
     }
   };
+
+  const resetWarningText = isPostgres
+    ? "注意：此操作將清空 Supabase 資料庫內所有入貨、浸發及盤點紀錄，並還原 59 項零基準清單，無法復原！"
+    : "確定清除現有紀錄並還原 59 項初始零基準清單？";
 
   return (
     <div className="min-h-screen bg-[#f8f6f0] text-stone-900 flex flex-col md:flex-row">
@@ -145,7 +164,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
         <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto" aria-label="功能選單">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const isActive = currentRoute === item.route;
+            const isActive = isNavRouteActive(item.route, currentRoute);
             return (
               <a
                 key={item.route}
@@ -165,7 +184,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
           })}
         </nav>
 
-        {/* Signed-in Demo Account Footer */}
+        {/* Signed-in Account Footer */}
         <div className="px-4 py-4 border-t border-stone-200 space-y-3">
           {currentUser && (
             <div className="min-w-0 text-xs text-stone-500 truncate">
@@ -178,9 +197,19 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
           {isManager && (
             <div className="space-y-1.5">
               {confirmResetOpen ? (
-                <div className="bg-stone-50 border border-stone-200 rounded-sm p-2.5 space-y-2">
-                  <p className="text-[11px] text-stone-600 leading-relaxed">
-                    確定還原全部示範庫存、浸發及盤點紀錄？
+                <div
+                  className={`border rounded-sm p-2.5 space-y-2 ${
+                    isPostgres
+                      ? "bg-red-50 border-red-200"
+                      : "bg-stone-50 border-stone-200"
+                  }`}
+                >
+                  <p
+                    className={`text-[11px] leading-relaxed ${
+                      isPostgres ? "text-red-800 font-medium" : "text-stone-600"
+                    }`}
+                  >
+                    {resetWarningText}
                   </p>
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
@@ -208,7 +237,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
                   className="w-full flex items-center justify-center gap-2 px-3 py-2 text-xs font-medium text-stone-700 bg-stone-50 hover:bg-stone-100 border border-stone-200 rounded-sm transition-colors whitespace-nowrap"
                 >
                   <RotateCcw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                  <span>重設示範數據</span>
+                  <span>重設初始清單</span>
                 </button>
               )}
             </div>
@@ -241,7 +270,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
           </span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <span className="text-xs text-[#d6be96] whitespace-nowrap">{activeNav.label}</span>
+          <span className="text-xs text-[#d6be96] whitespace-nowrap">{activePageLabel}</span>
           <button
             type="button"
             aria-label="帳戶與登出"
@@ -280,7 +309,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
                 <span>已登入</span>
                 <span className="mx-1.5 text-stone-300" aria-hidden="true">·</span>
                 <span className="text-sm font-semibold text-stone-900">
-                  {currentUser?.username ?? "示範帳戶"}
+                  {currentUser?.username ?? "系統帳戶"}
                 </span>
               </div>
               <button
@@ -299,9 +328,19 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
             {isManager && (
               <div>
                 {confirmResetOpen ? (
-                  <div className="bg-stone-50 border border-stone-200 rounded-sm p-3 space-y-2.5">
-                    <p className="text-xs text-stone-600 leading-relaxed">
-                      確定還原全部示範庫存、浸發及盤點紀錄？
+                  <div
+                    className={`border rounded-sm p-3 space-y-2.5 ${
+                      isPostgres
+                        ? "bg-red-50 border-red-200"
+                        : "bg-stone-50 border-stone-200"
+                    }`}
+                  >
+                    <p
+                      className={`text-xs leading-relaxed ${
+                        isPostgres ? "text-red-800 font-medium" : "text-stone-600"
+                      }`}
+                    >
+                      {resetWarningText}
                     </p>
                     <div className="grid grid-cols-2 gap-2">
                       <button
@@ -329,7 +368,7 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
                     className="w-full min-h-[44px] flex items-center justify-center gap-2 px-3 text-sm font-medium text-stone-700 bg-stone-50 hover:bg-stone-100 border border-stone-200 rounded-sm"
                   >
                     <RotateCcw className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>重設示範數據</span>
+                    <span>重設初始清單</span>
                   </button>
                 )}
               </div>
@@ -367,20 +406,20 @@ export function AppShell({ currentRoute, onNavigate, children }: AppShellProps) 
           </div>
         )}
 
-        <main className="flex-1 w-full max-w-5xl mx-auto px-4 md:px-8 py-5 md:py-8 pb-24 md:pb-12">
+        <main className="flex-1 w-full max-w-6xl mx-auto px-4 md:px-8 py-5 md:py-8 pb-24 md:pb-12">
           {children}
         </main>
       </div>
 
-      {/* Mobile Fixed Bottom Nav (6 Tabs) */}
+      {/* Mobile Fixed Bottom Nav (5 Direct Tabs: 總覽, 總表, 入貨, 盤點, AI) */}
       <nav
         aria-label="手機底部導航"
         className="md:hidden fixed bottom-0 left-0 right-0 z-30 bg-white border-t border-stone-200 pb-safe"
       >
-        <div className="grid grid-cols-6 h-14">
+        <div className="grid grid-cols-5 h-14">
           {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
-            const isActive = currentRoute === item.route;
+            const isActive = isNavRouteActive(item.route, currentRoute);
             return (
               <a
                 key={item.route}

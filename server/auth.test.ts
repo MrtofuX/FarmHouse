@@ -14,7 +14,7 @@ import {
   signSessionToken,
   verifyPassword,
   verifySessionToken,
-} from "./auth.js";
+} from "./auth.ts";
 
 test("DEMO_USERNAME and DEMO_PASSWORD authenticate cleanly and override fallback state", () => {
   const prevUser = process.env.DEMO_USERNAME;

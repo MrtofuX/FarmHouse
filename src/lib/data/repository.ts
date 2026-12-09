@@ -17,11 +17,13 @@ import type {
   SoakBatch,
   StockCount,
   StockCountItem,
+  UpdateSkuRequest,
 } from "../schemas";
 
 export interface InventorySnapshot {
   version: number;
   updatedAt: string;
+  storage?: "postgres" | "memory-seed";
   skus: Sku[];
   soaks: SoakBatch[];
   counts: StockCount[];
@@ -75,17 +77,12 @@ const MUTATION_HEADERS = {
   "X-Requested-With": "fetch",
 } as const;
 
-/**
- * Client repository boundary:
- * - Provides deterministic initial snapshot for clean state resets.
- * - Routes all auth, read, and write operations through the Express backend /api/* endpoints
- *   using HttpOnly signed session cookies.
- */
 export const inventoryRepository = {
   getInitialSnapshot(): InventorySnapshot {
     return {
       version: 0,
       updatedAt: new Date().toISOString(),
+      storage: "memory-seed",
       skus: SEED_SKUS.map((sku) => ({ ...sku })),
       soaks: SEED_SOAKS.map((batch) => ({ ...batch })),
       counts: SEED_COUNTS.map((count) => ({
@@ -174,6 +171,19 @@ export const inventoryRepository = {
     return parseJsonResponse<{ sku: Sku; version: number }>(res);
   },
 
+  async updateSku(
+    skuId: string,
+    patch: UpdateSkuRequest
+  ): Promise<{ sku: Sku; version: number }> {
+    const res = await fetch(`/api/skus/${encodeURIComponent(skuId)}`, {
+      method: "PATCH",
+      credentials: "same-origin",
+      headers: MUTATION_HEADERS,
+      body: JSON.stringify(patch),
+    });
+    return parseJsonResponse<{ sku: Sku; version: number }>(res);
+  },
+
   async addIntake(
     input: CreateIntakeRequest
   ): Promise<{
@@ -234,30 +244,38 @@ export const inventoryRepository = {
 
   async submitStockCount(
     items: StockCountItem[],
-    date?: string
+    date?: string,
+    syncTheoretical = false
   ): Promise<{
     count: StockCount;
     totalVariance: number;
+    skus: Sku[];
     version: number;
   }> {
     const res = await fetch("/api/counts", {
       method: "POST",
       credentials: "same-origin",
       headers: MUTATION_HEADERS,
-      body: JSON.stringify({ items, ...(date ? { date } : {}) }),
+      body: JSON.stringify({
+        items,
+        syncTheoretical,
+        ...(date ? { date } : {}),
+      }),
     });
     return parseJsonResponse<{
       count: StockCount;
       totalVariance: number;
+      skus: Sku[];
       version: number;
     }>(res);
   },
 
-  async resetDemoData(): Promise<InventoryState> {
+  async resetDemoData(confirmLiveReset = false): Promise<InventoryState> {
     const res = await fetch("/api/demo/reset", {
       method: "POST",
       credentials: "same-origin",
-      headers: { "X-Requested-With": "fetch" },
+      headers: MUTATION_HEADERS,
+      body: JSON.stringify({ confirmLiveReset }),
     });
     return parseJsonResponse<InventoryState>(res);
   },

@@ -1,9 +1,9 @@
 import express from "express";
-import { apiErrorHandler } from "./middleware.js";
-import { inventoryRepository, type InventoryRepository } from "./repository.js";
-import { createAiRouter } from "./routes/ai.js";
-import { createAuthRouter } from "./routes/auth.js";
-import { createInventoryRouter } from "./routes/inventory.js";
+import { apiErrorHandler } from "./middleware.ts";
+import { inventoryRepository, type InventoryRepository } from "./repository.ts";
+import { createAiRouter } from "./routes/ai.ts";
+import { createAuthRouter } from "./routes/auth.ts";
+import { createInventoryRouter } from "./routes/inventory.ts";
 
 /**
  * Shared Express API app factory used by both:

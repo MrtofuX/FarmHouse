@@ -5,8 +5,8 @@ import {
   buildSessionSetCookie,
   SESSION_COOKIE_NAME,
   signSessionToken,
-} from "./auth.js";
-import { requireAuth, requireRole, verifyCsrfRequest } from "./middleware.js";
+} from "./auth.ts";
+import { requireAuth, requireRole, verifyCsrfRequest } from "./middleware.ts";
 
 function createMockReq(opts: {
   method?: string;

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 
 export type AppRoute =
   | "/"
+  | "/inventory"
   | "/intake"
   | "/manual-intake"
   | "/soak"
@@ -10,6 +11,7 @@ export type AppRoute =
 
 const VALID_ROUTES: ReadonlySet<string> = new Set<AppRoute>([
   "/",
+  "/inventory",
   "/intake",
   "/manual-intake",
   "/soak",

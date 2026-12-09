@@ -1,11 +1,17 @@
-import { useEffect, useState } from "react";
-import { Droplets } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { ArrowLeft, Droplets } from "lucide-react";
 import { formatWeight, isYieldAbnormal, yieldRate } from "../../lib/calc";
+import type { AppRoute } from "../../lib/router";
+import { CATEGORY_META } from "../../lib/schemas";
 import { useInventoryStore } from "../../lib/store";
 import { PageHeader } from "../ui/PageHeader";
 import { SectionLabel } from "../ui/SectionLabel";
 
-export function SoakPage() {
+interface SoakPageProps {
+  onNavigate: (route: AppRoute) => void;
+}
+
+export function SoakPage({ onNavigate }: SoakPageProps) {
   const skus = useInventoryStore((s) => s.skus);
   const soaks = useInventoryStore((s) => s.soaks);
   const startSoak = useInventoryStore((s) => s.startSoak);
@@ -13,7 +19,17 @@ export function SoakPage() {
   const syncFromServer = useInventoryStore((s) => s.syncFromServer);
   const showToast = useInventoryStore((s) => s.showToast);
 
-  const [selectedSkuId, setSelectedSkuId] = useState<string>(() => skus[0]?.id ?? "");
+  const [showAllCategories, setShowAllCategories] = useState(false);
+
+  const soakableSkus = useMemo(
+    () => skus.filter((s) => CATEGORY_META[s.category].soakable),
+    [skus]
+  );
+  const selectableSkus = showAllCategories ? skus : soakableSkus;
+
+  const [selectedSkuId, setSelectedSkuId] = useState<string>(
+    () => soakableSkus[0]?.id ?? skus[0]?.id ?? ""
+  );
   const [dryWeightStr, setDryWeightStr] = useState("1.0");
   const [formError, setFormError] = useState<string | null>(null);
   const [isStarting, setIsStarting] = useState(false);
@@ -25,10 +41,13 @@ export function SoakPage() {
   const [isFinishing, setIsFinishing] = useState(false);
 
   useEffect(() => {
-    if (skus.length > 0 && !skus.some((s) => s.id === selectedSkuId)) {
-      setSelectedSkuId(skus[0].id);
+    if (
+      selectableSkus.length > 0 &&
+      !selectableSkus.some((s) => s.id === selectedSkuId)
+    ) {
+      setSelectedSkuId(selectableSkus[0].id);
     }
-  }, [skus, selectedSkuId]);
+  }, [selectableSkus, selectedSkuId]);
 
   useEffect(() => {
     if (!editingBatchId) return;
@@ -41,7 +60,7 @@ export function SoakPage() {
   }, [soaks, editingBatchId]);
 
   const skuMap = new Map(skus.map((s) => [s.id, s]));
-  const activeSku = skuMap.get(selectedSkuId) ?? skus[0];
+  const activeSku = skuMap.get(selectedSkuId) ?? selectableSkus[0] ?? skus[0];
 
   const handleStartSoak = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -107,6 +126,16 @@ export function SoakPage() {
       <PageHeader
         title="浸發管理"
         subtitle="登記乾貨乾重及發後重量，自動計算出成率；低於標準 90% 即標紅警示"
+        action={
+          <button
+            type="button"
+            onClick={() => onNavigate("/count")}
+            className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 text-sm font-medium text-stone-700 bg-white hover:bg-stone-100 border border-stone-300 rounded-sm transition-colors whitespace-nowrap"
+          >
+            <ArrowLeft className="w-4 h-4 shrink-0" aria-hidden="true" />
+            <span>返回實物盤點</span>
+          </button>
+        }
       />
 
       {/* Start New Batch Form — 1 col mobile, 3 cols PC */}
@@ -114,7 +143,18 @@ export function SoakPage() {
         onSubmit={handleStartSoak}
         className="bg-white border border-stone-200 rounded-sm p-4 md:p-5 space-y-4"
       >
-        <SectionLabel>新增浸發批次</SectionLabel>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <SectionLabel>新增浸發批次</SectionLabel>
+          <button
+            type="button"
+            onClick={() => setShowAllCategories((prev) => !prev)}
+            className="text-xs text-stone-600 hover:text-stone-900 underline underline-offset-4 whitespace-nowrap"
+          >
+            {showAllCategories
+              ? `僅顯示需浸發乾貨（${soakableSkus.length} 項）`
+              : `顯示全部 11 類品項（${skus.length} 項）`}
+          </button>
+        </div>
 
         {formError && (
           <div role="alert" className="text-xs text-red-800 bg-red-50 border border-red-200 px-3 py-2 rounded-sm">
@@ -133,9 +173,9 @@ export function SoakPage() {
               onChange={(e) => setSelectedSkuId(e.target.value)}
               className="w-full px-3 py-2.5 bg-white border border-stone-300 rounded-sm text-stone-900"
             >
-              {skus.map((sku) => (
+              {selectableSkus.map((sku) => (
                 <option key={sku.id} value={sku.id}>
-                  {sku.name}（標準 {sku.yieldStd.toFixed(1)}x）
+                  [{sku.category}] {sku.name}（標準 {sku.yieldStd.toFixed(1)}x）
                 </option>
               ))}
             </select>

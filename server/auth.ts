@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
-import { STAFF_ROLES, type AuthUser, type StaffRole } from "../src/lib/schemas.js";
-import { getServerConfig, SESSION_MAX_AGE_SECONDS } from "./config.js";
+import { STAFF_ROLES, type AuthUser, type StaffRole } from "../src/lib/schemas.ts";
+import { getServerConfig, SESSION_MAX_AGE_SECONDS } from "./config.ts";
 
 export const SESSION_COOKIE_NAME = "farmhouse_session";
 

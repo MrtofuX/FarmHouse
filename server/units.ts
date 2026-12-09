@@ -1,7 +1,7 @@
-import type { Unit } from "../src/lib/schemas.js";
+import type { Unit } from "../src/lib/schemas.ts";
 
 /**
- * Hong Kong dried seafood weight conversion table (per prompts/ocr.md):
+ * Hong Kong restaurant weight conversion table:
  * 1 斤 (catty) = 16 兩 (tael) = 600 g
  * 1 kg = 1000 g
  */
@@ -45,14 +45,35 @@ const UNIT_ALIASES: Record<string, string> = {
   piece: "隻",
   pieces: "隻",
 
-  件: "件",
   罐: "罐",
   can: "罐",
+  cans: "罐",
   tin: "罐",
+  tins: "罐",
+
+  樽: "樽",
+  瓶: "樽",
+  支: "樽",
+  bottle: "樽",
+  bottles: "樽",
+
+  條: "條",
+  条: "條",
+  strip: "條",
+
+  盒: "盒",
+  禮盒: "盒",
+  box: "盒",
+  boxes: "盒",
+
   包: "包",
   袋: "包",
   pack: "包",
+  packs: "包",
   bag: "包",
+  bags: "包",
+
+  件: "件",
 };
 
 function roundTo(value: number, decimals: number): number {
@@ -61,10 +82,6 @@ function roundTo(value: number, decimals: number): number {
   return Math.round(value * factor) / factor;
 }
 
-/**
- * Normalizes raw invoice unit strings (including HK handwritten variants like "両", "g", "kg").
- * Returns null if the raw value is empty.
- */
 export function normalizeUnit(raw: string | null | undefined): string | null {
   if (!raw) return null;
   const cleaned = raw
@@ -91,13 +108,6 @@ export interface UnitConversionResult {
   warning: string | null;
 }
 
-/**
- * Converts an invoice line's quantity and unit price from `fromUnit` into `toUnit`,
- * preserving total line monetary value (convertedQty * convertedUnitPrice ≈ rawQty * rawUnitPrice).
- *
- * Non-weight units (e.g. 隻, 罐, 件, 包) are never forcibly converted into weight units;
- * instead, the raw values are preserved and a clear warning is returned for manual review.
- */
 export function convertQuantityAndPrice(params: {
   qty: number | null;
   unitPrice: number | null;
@@ -118,7 +128,6 @@ export function convertQuantityAndPrice(params: {
     };
   }
 
-  // Exact match after normalization (e.g. 両 -> 兩, g -> 克, 斤 -> 斤, 隻 -> 隻)
   if (normFrom === toUnit) {
     return {
       qty,
@@ -152,7 +161,6 @@ export function convertQuantityAndPrice(params: {
     };
   }
 
-  // Incompatible units (e.g. 罐 vs 斤, 隻 vs 斤): never guess conversion
   return {
     qty,
     unit: normFrom,
